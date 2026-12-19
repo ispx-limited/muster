@@ -4,7 +4,6 @@ import (
 	"errors"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -72,62 +71,52 @@ func (c *Controller[A]) serveWebSocket(w http.ResponseWriter, r *http.Request) {
 		// Upgrade has already answered the client.
 		return
 	}
-	a := &conn[A]{
-		c:      c,
-		ws:     ws,
-		out:    make(chan []byte, sendBuffer),
-		closed: make(chan struct{}),
-		agent: Agent[A]{
-			EndpointID:    eid,
-			Transport:     "websocket",
-			SourceAddress: source,
-			Connected:     time.Now(),
-			Admission:     admission,
-		},
-	}
-	c.register(a)
-	go a.writePump()
-	go a.readPump()
+	wc := &wsConn{ws: ws, out: make(chan []byte, sendBuffer)}
+	wc.link = c.Connect(Agent[A]{
+		EndpointID:    eid,
+		Transport:     "websocket",
+		SourceAddress: source,
+		Admission:     admission,
+	}, wc.queue, func() {
+		// Close and WriteControl may run alongside the write pump.
+		_ = ws.WriteControl(websocket.CloseMessage,
+			websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(c.cfg.WriteWait))
+		_ = ws.Close()
+	})
+	go writePump(wc, c.cfg)
+	go readPump(wc, c.cfg)
 }
 
-// conn is one agent's WebSocket.
-type conn[A any] struct {
-	c     *Controller[A]
-	ws    *websocket.Conn
-	agent Agent[A]
-
-	out       chan []byte
-	closed    chan struct{}
-	closeOnce sync.Once
+// wsConn is one agent's WebSocket under its Link.
+type wsConn struct {
+	ws   *websocket.Conn
+	out  chan []byte
+	link interface {
+		Receive([]byte)
+		Close(string)
+		Done() <-chan struct{}
+	}
 }
 
-// send queues a Record for the agent without blocking.
-func (a *conn[A]) send(record []byte) error {
+// queue hands a Record to the write pump without blocking.
+func (wc *wsConn) queue(record []byte) error {
 	select {
-	case <-a.closed:
-		return ErrDisconnected
-	default:
-	}
-	select {
-	case a.out <- record:
+	case wc.out <- record:
 		return nil
-	case <-a.closed:
-		return ErrDisconnected
 	default:
 		return ErrBusy
 	}
 }
 
-func (a *conn[A]) readPump() {
-	defer a.close("connection closed")
-	cfg := a.c.cfg
-	a.ws.SetReadLimit(cfg.MaxMessageBytes)
-	_ = a.ws.SetReadDeadline(time.Now().Add(cfg.ReadTimeout))
-	a.ws.SetPongHandler(func(string) error {
-		return a.ws.SetReadDeadline(time.Now().Add(cfg.ReadTimeout))
+func readPump[A any](wc *wsConn, cfg Config[A]) {
+	defer wc.link.Close("connection closed")
+	wc.ws.SetReadLimit(cfg.MaxMessageBytes)
+	_ = wc.ws.SetReadDeadline(time.Now().Add(cfg.ReadTimeout))
+	wc.ws.SetPongHandler(func(string) error {
+		return wc.ws.SetReadDeadline(time.Now().Add(cfg.ReadTimeout))
 	})
 	for {
-		kind, data, err := a.ws.ReadMessage()
+		kind, data, err := wc.ws.ReadMessage()
 		if err != nil {
 			return
 		}
@@ -135,54 +124,33 @@ func (a *conn[A]) readPump() {
 		if kind != websocket.BinaryMessage {
 			continue
 		}
-		a.c.receive(a, data)
+		wc.link.Receive(data)
 	}
 }
 
-func (a *conn[A]) writePump() {
-	cfg := a.c.cfg
+func writePump[A any](wc *wsConn, cfg Config[A]) {
 	ping := time.NewTicker(cfg.PingPeriod)
 	defer func() {
 		ping.Stop()
-		a.close("write failed")
+		wc.link.Close("write failed")
 	}()
+	done := wc.link.Done()
 	for {
 		select {
-		case record := <-a.out:
-			_ = a.ws.SetWriteDeadline(time.Now().Add(cfg.WriteWait))
-			if err := a.ws.WriteMessage(websocket.BinaryMessage, record); err != nil {
+		case record := <-wc.out:
+			_ = wc.ws.SetWriteDeadline(time.Now().Add(cfg.WriteWait))
+			if err := wc.ws.WriteMessage(websocket.BinaryMessage, record); err != nil {
 				return
 			}
 		case <-ping.C:
-			_ = a.ws.SetWriteDeadline(time.Now().Add(cfg.WriteWait))
-			if err := a.ws.WriteMessage(websocket.PingMessage, nil); err != nil {
+			_ = wc.ws.SetWriteDeadline(time.Now().Add(cfg.WriteWait))
+			if err := wc.ws.WriteMessage(websocket.PingMessage, nil); err != nil {
 				return
 			}
-		case <-a.closed:
-			_ = a.ws.WriteControl(websocket.CloseMessage,
-				websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(cfg.WriteWait))
+		case <-done:
 			return
 		}
 	}
-}
-
-// close ends the connection once, reporting reason if it was the
-// agent's current one.
-func (a *conn[A]) close(reason string) {
-	a.closeOnce.Do(func() {
-		close(a.closed)
-		_ = a.ws.Close()
-		a.c.unregister(a, reason)
-	})
-}
-
-// replaced closes a connection a newer one for the same agent has
-// taken over. The agent never left, so no disconnect is reported.
-func (a *conn[A]) replaced() {
-	a.closeOnce.Do(func() {
-		close(a.closed)
-		_ = a.ws.Close()
-	})
 }
 
 func hasSubprotocol(r *http.Request, want string) bool {

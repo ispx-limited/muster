@@ -76,7 +76,7 @@ type Controller[A any] struct {
 	proxies *clientip.Resolver
 
 	mu      sync.Mutex
-	agents  map[string]*conn[A]
+	agents  map[string]*Link[A]
 	pending map[string]*waiter
 }
 
@@ -109,7 +109,7 @@ func New[A any](cfg Config[A]) (*Controller[A], error) {
 	return &Controller[A]{
 		cfg:     cfg,
 		proxies: clientip.New(cfg.TrustedProxies),
-		agents:  make(map[string]*conn[A]),
+		agents:  make(map[string]*Link[A]),
 		pending: make(map[string]*waiter),
 	}, nil
 }
@@ -141,13 +141,13 @@ func (c *Controller[A]) Agents() []Agent[A] {
 // Close disconnects every agent.
 func (c *Controller[A]) Close() {
 	c.mu.Lock()
-	conns := make([]*conn[A], 0, len(c.agents))
+	conns := make([]*Link[A], 0, len(c.agents))
 	for _, a := range c.agents {
 		conns = append(conns, a)
 	}
 	c.mu.Unlock()
 	for _, a := range conns {
-		a.close("controller closed")
+		a.Close("controller closed")
 	}
 }
 
@@ -185,7 +185,7 @@ func (c *Controller[A]) Request(ctx context.Context, endpointID string, req *usp
 		c.mu.Unlock()
 	}()
 
-	if err := a.send(record); err != nil {
+	if err := a.deliver(record); err != nil {
 		return nil, err
 	}
 
@@ -230,7 +230,7 @@ func requestType(req *uspmsg.Request) (uspmsg.Header_MsgType, error) {
 }
 
 // receive handles one Record from a connected agent.
-func (c *Controller[A]) receive(a *conn[A], data []byte) {
+func (c *Controller[A]) receive(a *Link[A], data []byte) {
 	rec, err := codec.DecodeRecord(data)
 	if err != nil {
 		c.cfg.Logger.Warn("usp: undecodable record", "endpoint_id", a.agent.EndpointID, "err", err)
@@ -277,7 +277,7 @@ func (c *Controller[A]) receive(a *conn[A], data []byte) {
 	}
 }
 
-func (c *Controller[A]) deliver(a *conn[A], msg *uspmsg.Msg) {
+func (c *Controller[A]) deliver(a *Link[A], msg *uspmsg.Msg) {
 	id := msg.GetHeader().GetMsgId()
 	c.mu.Lock()
 	w := c.pending[id]
@@ -296,7 +296,7 @@ func (c *Controller[A]) deliver(a *conn[A], msg *uspmsg.Msg) {
 	w.reply <- msg
 }
 
-func (c *Controller[A]) reply(a *conn[A], msgID string, t uspmsg.Header_MsgType, resp *uspmsg.Response) {
+func (c *Controller[A]) reply(a *Link[A], msgID string, t uspmsg.Header_MsgType, resp *uspmsg.Response) {
 	msg := &uspmsg.Msg{
 		Header: &uspmsg.Header{MsgId: msgID, MsgType: t},
 		Body:   &uspmsg.Body{MsgBody: &uspmsg.Body_Response{Response: resp}},
@@ -306,26 +306,26 @@ func (c *Controller[A]) reply(a *conn[A], msgID string, t uspmsg.Header_MsgType,
 		c.cfg.Logger.Error("usp: encode reply", "err", err)
 		return
 	}
-	if err := a.send(record); err != nil {
+	if err := a.deliver(record); err != nil {
 		c.cfg.Logger.Warn("usp: reply not sent", "endpoint_id", a.agent.EndpointID, "msg_type", t.String(), "err", err)
 	}
 }
 
 // register adds a connection, replacing any earlier one for the same
 // agent: TR-369 R-WS.4 allows one open session between two endpoints.
-func (c *Controller[A]) register(a *conn[A]) {
+func (c *Controller[A]) register(a *Link[A]) {
 	c.mu.Lock()
 	old := c.agents[a.agent.EndpointID]
 	c.agents[a.agent.EndpointID] = a
 	c.mu.Unlock()
 	if old != nil {
-		old.replaced()
+		old.shut()
 	}
 	c.emit(a, AgentConnected{})
 }
 
 // unregister removes a connection if it is still the current one.
-func (c *Controller[A]) unregister(a *conn[A], reason string) {
+func (c *Controller[A]) unregister(a *Link[A], reason string) {
 	c.mu.Lock()
 	current := c.agents[a.agent.EndpointID] == a
 	if current {
@@ -337,7 +337,7 @@ func (c *Controller[A]) unregister(a *conn[A], reason string) {
 	}
 }
 
-func (c *Controller[A]) emit(a *conn[A], e Event) {
+func (c *Controller[A]) emit(a *Link[A], e Event) {
 	if c.cfg.Sink != nil {
 		agent := a.agent
 		c.cfg.Sink.Emit(&agent, e)
