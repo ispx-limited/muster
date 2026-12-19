@@ -1,11 +1,12 @@
 package auth
 
 import (
-	"net"
 	"sync"
 	"time"
 
 	"golang.org/x/time/rate"
+
+	"github.com/ispx-limited/muster/internal/clientip"
 )
 
 type limiterEntry struct {
@@ -46,7 +47,7 @@ type RateLimiter struct {
 	limiters map[string]*limiterEntry
 	done     chan struct{}
 
-	trustedCIDRs []*net.IPNet
+	proxies *clientip.Resolver
 }
 
 // addressBudgetMultiplier is how many devices' worth of failures one
@@ -59,15 +60,6 @@ const addressBudgetMultiplier = 100
 // device on trust. trustedProxies is a list of CIDR strings for trusted
 // proxy networks.
 func NewRateLimiter(perMinute, trustPerMinute int, trustedProxies []string) *RateLimiter {
-	var cidrs []*net.IPNet
-	for _, cidr := range trustedProxies {
-		_, ipNet, err := net.ParseCIDR(cidr)
-		if err != nil {
-			continue
-		}
-		cidrs = append(cidrs, ipNet)
-	}
-
 	addressPerMinute := perMinute * addressBudgetMultiplier
 	rl := &RateLimiter{
 		deviceLimit:  rate.Limit(float64(perMinute) / 60.0),
@@ -79,7 +71,7 @@ func NewRateLimiter(perMinute, trustPerMinute int, trustedProxies []string) *Rat
 		evictTTL:     5 * time.Minute,
 		limiters:     make(map[string]*limiterEntry),
 		done:         make(chan struct{}),
-		trustedCIDRs: cidrs,
+		proxies:      clientip.New(trustedProxies),
 	}
 	go rl.evictor()
 	return rl
@@ -158,70 +150,7 @@ func (rl *RateLimiter) spend(key string, limit rate.Limit, burst int) {
 }
 
 func (rl *RateLimiter) extractIP(remoteAddr, xForwardedFor string) string {
-	host, _, err := net.SplitHostPort(remoteAddr)
-	if err != nil {
-		host = remoteAddr
-	}
-
-	if xForwardedFor == "" || len(rl.trustedCIDRs) == 0 {
-		return host
-	}
-
-	// Use rightmost untrusted IP from X-Forwarded-For.
-	remoteIP := net.ParseIP(host)
-	if remoteIP == nil || !rl.isTrusted(remoteIP) {
-		return host
-	}
-
-	// Walk from right to left, find the first non-trusted IP.
-	parts := splitXFF(xForwardedFor)
-	for i := len(parts) - 1; i >= 0; i-- {
-		ip := net.ParseIP(parts[i])
-		if ip == nil {
-			continue
-		}
-		if !rl.isTrusted(ip) {
-			return ip.String()
-		}
-	}
-	return host
-}
-
-func (rl *RateLimiter) isTrusted(ip net.IP) bool {
-	for _, cidr := range rl.trustedCIDRs {
-		if cidr.Contains(ip) {
-			return true
-		}
-	}
-	return false
-}
-
-func splitXFF(xff string) []string {
-	var parts []string
-	start := 0
-	for i := 0; i < len(xff); i++ {
-		if xff[i] == ',' {
-			part := trimSpace(xff[start:i])
-			if part != "" {
-				parts = append(parts, part)
-			}
-			start = i + 1
-		}
-	}
-	if part := trimSpace(xff[start:]); part != "" {
-		parts = append(parts, part)
-	}
-	return parts
-}
-
-func trimSpace(s string) string {
-	for len(s) > 0 && s[0] == ' ' {
-		s = s[1:]
-	}
-	for len(s) > 0 && s[len(s)-1] == ' ' {
-		s = s[:len(s)-1]
-	}
-	return s
+	return rl.proxies.ClientIP(remoteAddr, xForwardedFor)
 }
 
 func (rl *RateLimiter) evictor() {

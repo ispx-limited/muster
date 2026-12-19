@@ -995,8 +995,9 @@ components:
           description: |
             A USP `Request` in the protobuf JSON mapping. Exactly one of
             `get`, `get_supported_dm`, `get_instances`, `set`, `add`,
-            `delete`, `operate`, `get_supported_protocol`, `register` and
-            `deregister`, as `usp-msg` defines them.
+            `delete`, `operate` and `get_supported_protocol`, as
+            `usp-msg` defines them. Notify, Register and Deregister go
+            from agent to controller and are refused here.
           minProperties: 1
           maxProperties: 1
           additionalProperties: true

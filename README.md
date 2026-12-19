@@ -25,6 +25,7 @@ The packages ported so far, the wire layer:
 | `cwmp` | The session engine: admits and answers the Inform, acknowledges what the CPE sends, and lets a driver send RPCs |
 | `cwmp/auth` | Authenticates a CPE with HTTP Digest or Basic, with failure budgets per device and per address |
 | `cwmp/rpc` | Writes each ACS to CPE RPC and reads its response, and answers the RPCs a CPE sends on its own |
+| `usp` | The USP controller: agents connect over WebSocket, requests go out and are matched to their responses, notifications are reported |
 | `usp/codec` | Encodes and decodes USP Records and Messages |
 | `usp/endpoint` | Validates a USP Endpoint ID |
 

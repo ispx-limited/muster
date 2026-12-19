@@ -146,7 +146,11 @@ Tracks which agents are connected and through which transport, sends a
 request to an agent, and matches the response to the request by message
 ID. A request that gets no response within its wait is reported as
 timed out and forgotten. A `Notify` is answered where the agent asks for
-a response and always emitted as an event.
+a response and always emitted as an event. A `Register` or `Deregister`
+from a USP Service is accepted for every path.
+
+A Record is accepted only when its `from_id` is the agent its transport
+admitted and its `to_id` is this controller.
 
 USP has no queue here. An agent that is not reachable cannot be sent a
 request, and the caller is told so.
@@ -235,12 +239,15 @@ notification handler:
 ```go
 package usp
 
-// Controller sends requests to agents and receives their notifications.
-type Controller struct { /* ... */ }
+// Controller sends requests to agents and receives their notifications
+// through a Sink. A is what the AgentAuthenticator returned.
+type Controller[A any] struct { /* ... */ }
 
-// Request sends msg to the agent and returns its response. An Error
-// message from the agent is returned as *Error.
-func (c *Controller) Request(ctx context.Context, endpointID string, msg *uspmsg.Msg) (*uspmsg.Msg, error)
+// Request sends req to the agent and returns its response. The
+// controller writes the header and the record. An Error message from
+// the agent is returned as *Error; an agent with no open transport is
+// ErrNotConnected.
+func (c *Controller[A]) Request(ctx context.Context, endpointID string, req *uspmsg.Request) (*uspmsg.Response, error)
 ```
 
 ## Performance rules
