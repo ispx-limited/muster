@@ -22,6 +22,7 @@ The packages ported so far, the wire layer:
 | --- | --- |
 | `cwmp/soap` | CWMP SOAP envelopes and faults |
 | `cwmp/inform` | Parses an Inform and writes the InformResponse |
+| `cwmp` | The session engine: admits and answers the Inform, acknowledges what the CPE sends, and lets a driver send RPCs |
 | `cwmp/auth` | Authenticates a CPE with HTTP Digest or Basic, with failure budgets per device and per address |
 | `cwmp/rpc` | Writes each ACS to CPE RPC and reads its response, and answers the RPCs a CPE sends on its own |
 | `usp/codec` | Encodes and decodes USP Records and Messages |

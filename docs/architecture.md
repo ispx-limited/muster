@@ -196,31 +196,34 @@ same contract the binary's own driver uses.
 ```go
 package cwmp
 
-// Driver decides what is sent to a device during a session. Drive is
-// called once per session, after the Inform has been answered. The
-// session stays open until Drive returns.
-type Driver interface {
-	Drive(ctx context.Context, s *Session) error
+// Driver decides what is sent to a CPE during a session. Drive is
+// called once per session, when the CPE is ready for the ACS's
+// requests. The session ends when Drive returns.
+type Driver[A any] interface {
+	Drive(ctx context.Context, s *Session[A]) error
 }
 
-// Session is an open CWMP session with one device.
-type Session struct { /* ... */ }
+// Session is an open CWMP session with one CPE. A is what the
+// Authenticator returned when it admitted the CPE.
+type Session[A any] struct { /* ... */ }
 
-// Device is who is on the other end, as the Inform stated it.
-func (s *Session) Device() DeviceID
+func (s *Session[A]) Device() inform.DeviceID
+func (s *Session[A]) Inform() *inform.Request
+func (s *Session[A]) Admission() A
 
-// Inform is the Inform that opened the session.
-func (s *Session) Inform() *inform.Inform
+// Do sends one RPC and returns the CPE's response. A CWMP fault is
+// returned as *Fault and the session stays usable. Any other error
+// means the session is over.
+func (s *Session[A]) Do(ctx context.Context, req rpc.Request) (*Response, error)
 
-// Do sends one request to the device and returns its response. A CWMP
-// fault from the device is returned as *Fault, and the session stays
-// usable. Any other error means the session is over.
-func (s *Session) Do(ctx context.Context, req Request) (Response, error)
+// Call is Do followed by one of the rpc Parse functions.
+func Call[A, R any](ctx context.Context, s *Session[A], req rpc.Request, parse func([]byte) (*R, error)) (*R, error)
 ```
 
-`ctx` is cancelled when the device goes away or the session's budget
-runs out. `Do` is not safe for concurrent use: a CWMP session carries
-one request at a time.
+`ctx` is cancelled when the CPE goes away, a timeout passes or the
+server shuts down. A panicking driver ends its own session only. `Do`
+is not safe for concurrent use: a CWMP session carries one request at
+a time.
 
 Compound operations are the driver's to build. Adding an object and then
 setting its parameters is two calls to `Do`, with the driver deciding
