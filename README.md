@@ -22,6 +22,7 @@ The packages ported so far, the wire layer:
 | --- | --- |
 | `cwmp/soap` | CWMP SOAP envelopes and faults |
 | `cwmp/inform` | Parses an Inform and writes the InformResponse |
+| `cwmp/rpc` | Writes each ACS to CPE RPC and reads its response, and answers the RPCs a CPE sends on its own |
 | `usp/codec` | Encodes and decodes USP Records and Messages |
 | `usp/endpoint` | Validates a USP Endpoint ID |
 
