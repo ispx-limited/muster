@@ -1,0 +1,1031 @@
+openapi: 3.1.0
+info:
+  title: muster
+  version: 0.1.0
+  summary: Drive TR-069 and TR-369 devices over HTTP.
+  description: |
+    muster terminates CWMP and USP. This API sends requests to the devices
+    that have connected and reports what they answer.
+
+    Three rules hold everywhere:
+
+    - A request is sent to a device once. A fault from the device is a
+      result, not a failure of the call.
+    - Parameter paths are sent as given and returned as reported.
+    - Nothing a device reports is kept. Read it from the response, or
+      from the event stream.
+servers:
+  - url: http://127.0.0.1:8080
+security:
+  - token: []
+tags:
+  - name: cwmp
+    description: TR-069 devices. Reachable only while in session, so requests are queued.
+  - name: usp
+    description: TR-369 agents. Reachable while connected, so requests are sent at once.
+  - name: events
+    description: What devices report and what muster does to them, as it happens.
+  - name: service
+    description: The instance itself.
+
+paths:
+  /v1/health:
+    get:
+      tags: [service]
+      operationId: getHealth
+      summary: Whether the instance is serving
+      security: []
+      responses:
+        "200":
+          description: Serving.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, version]
+                properties:
+                  status: { type: string, const: ok }
+                  version: { type: string }
+
+  /v1/cwmp/devices:
+    get:
+      tags: [cwmp]
+      operationId: listCwmpDevices
+      summary: List the CWMP devices that have connected
+      x-required-scope: read
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: One page of devices, most recently seen first.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [devices]
+                properties:
+                  devices:
+                    type: array
+                    items: { $ref: "#/components/schemas/CwmpDevice" }
+                  next_cursor:
+                    type: string
+                    description: Absent on the last page.
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /v1/cwmp/devices/{device_id}:
+    parameters:
+      - $ref: "#/components/parameters/CwmpDeviceId"
+    get:
+      tags: [cwmp]
+      operationId: getCwmpDevice
+      summary: Read one CWMP device
+      x-required-scope: read
+      responses:
+        "200":
+          description: The device.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CwmpDevice" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [cwmp]
+      operationId: forgetCwmpDevice
+      summary: Forget a CWMP device
+      description: |
+        Removes the device record, its credential and its queued
+        commands. The device is recorded again at its next Inform if it
+        can still authenticate.
+      x-required-scope: admin
+      responses:
+        "204": { description: Forgotten. }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /v1/cwmp/devices/{device_id}/credential:
+    parameters:
+      - $ref: "#/components/parameters/CwmpDeviceId"
+    put:
+      tags: [cwmp]
+      operationId: setCwmpCredential
+      summary: Set what a device presents, and what is presented to it
+      description: |
+        Sets the credential for a device, which need not have connected
+        yet. This does not change the device. To change what the device
+        holds, set the corresponding parameters with a command.
+
+        Credentials are never returned by any call.
+      x-required-scope: admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CwmpCredential" }
+      responses:
+        "204": { description: Stored. }
+        "400": { $ref: "#/components/responses/Invalid" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /v1/cwmp/devices/{device_id}/commands:
+    parameters:
+      - $ref: "#/components/parameters/CwmpDeviceId"
+    post:
+      tags: [cwmp]
+      operationId: sendCwmpCommand
+      summary: Send one or more RPCs to a device
+      description: |
+        A command is an ordered list of RPCs that run in one session. If
+        the device is in session the command joins it. Otherwise it is
+        queued until the device next connects, and
+        `connection_request` asks the device to connect now.
+
+        The RPCs run in order. The first fault stops the command and the
+        rest are reported as `not_sent`.
+
+        The call waits up to `wait` for the command to finish. If it
+        finishes, the response is `200` with every result. If not, the
+        response is `202` and the command carries on: read it later by
+        ID, or take `muster.cwmp.rpc.completed` from the event stream.
+
+        A command still queued at `expires_in` is dropped and
+        `muster.cwmp.command.expired` is emitted.
+      x-required-scope: command
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CwmpCommandRequest" }
+            examples:
+              read:
+                summary: Read two parameters, waking the device
+                value:
+                  rpcs:
+                    - method: GetParameterValues
+                      params:
+                        parameter_names:
+                          - Device.DeviceInfo.SoftwareVersion
+                          - Device.WiFi.Radio.1.Channel
+                  connection_request: true
+                  wait: 30s
+              discover_then_read:
+                summary: List a subtree, and keep the session open for a follow-up
+                value:
+                  rpcs:
+                    - method: GetParameterNames
+                      params:
+                        parameter_path: Device.WiFi.SSID.
+                        next_level: true
+                  connection_request: true
+                  wait: 30s
+                  hold: 5s
+      responses:
+        "200":
+          description: The command finished within `wait`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CwmpCommand" }
+        "202":
+          description: The command was accepted and has not finished.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CwmpCommand" }
+        "400": { $ref: "#/components/responses/Invalid" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/QueueFull" }
+
+  /v1/cwmp/devices/{device_id}/connection-request:
+    parameters:
+      - $ref: "#/components/parameters/CwmpDeviceId"
+    post:
+      tags: [cwmp]
+      operationId: sendCwmpConnectionRequest
+      summary: Ask a device to open a session now
+      description: |
+        Sends an HTTP connection request to the URL the device last
+        reported. Success means the device accepted the request, not that
+        it has connected: watch for `muster.cwmp.session.started`.
+      x-required-scope: command
+      responses:
+        "200":
+          description: The attempt was made.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConnectionRequestResult" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: The device has not reported a connection request URL.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+
+  /v1/cwmp/commands/{command_id}:
+    parameters:
+      - name: command_id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [cwmp]
+      operationId: getCwmpCommand
+      summary: Read a command and its results
+      description: |
+        A finished command is readable for a short, configured time after
+        it finishes and is then forgotten.
+      x-required-scope: read
+      responses:
+        "200":
+          description: The command.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CwmpCommand" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [cwmp]
+      operationId: cancelCwmpCommand
+      summary: Cancel a command that has not started
+      x-required-scope: command
+      responses:
+        "204": { description: Cancelled. }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: The command has started or finished.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+
+  /v1/usp/agents:
+    get:
+      tags: [usp]
+      operationId: listUspAgents
+      summary: List the USP agents that have connected
+      x-required-scope: read
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: One page of agents, most recently seen first.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [agents]
+                properties:
+                  agents:
+                    type: array
+                    items: { $ref: "#/components/schemas/UspAgent" }
+                  next_cursor: { type: string }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /v1/usp/agents/{endpoint_id}:
+    parameters:
+      - $ref: "#/components/parameters/EndpointId"
+    get:
+      tags: [usp]
+      operationId: getUspAgent
+      summary: Read one USP agent
+      x-required-scope: read
+      responses:
+        "200":
+          description: The agent.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UspAgent" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [usp]
+      operationId: forgetUspAgent
+      summary: Forget a USP agent
+      description: Removes the agent record and its credential, and closes its connection if it has one.
+      x-required-scope: admin
+      responses:
+        "204": { description: Forgotten. }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /v1/usp/agents/{endpoint_id}/requests:
+    parameters:
+      - $ref: "#/components/parameters/EndpointId"
+    post:
+      tags: [usp]
+      operationId: sendUspRequest
+      summary: Send one USP request to an agent
+      description: |
+        The request is a USP `Request` in the protobuf JSON mapping, with
+        the field names TR-369 gives them. muster adds the header and the
+        record around it, sends it, and returns the agent's `Response` or
+        `Error` in the same mapping.
+
+        There is no queue. An agent with no open WebSocket and no MQTT
+        route is answered with `409`.
+
+        An `Operate` with `send_resp` returns as soon as the agent
+        accepts the command. Its outcome arrives later as a
+        `muster.usp.notify` event carrying `operation_complete`, if a
+        subscription for it exists on the agent.
+
+        Subscriptions are objects on the agent like any other. Create one
+        with an `add` on `Device.LocalAgent.Subscription.`.
+      x-required-scope: command
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UspRequest" }
+            examples:
+              get:
+                summary: Read a subtree
+                value:
+                  request:
+                    get:
+                      param_paths: ["Device.WiFi.Radio.*.Channel"]
+                  wait: 10s
+              subscribe:
+                summary: Subscribe to a value change
+                value:
+                  request:
+                    add:
+                      allow_partial: false
+                      create_objs:
+                        - obj_path: Device.LocalAgent.Subscription.
+                          param_settings:
+                            - { param: Enable, value: "true", required: true }
+                            - { param: ID, value: wifi-channel, required: true }
+                            - { param: NotifType, value: ValueChange, required: true }
+                            - { param: ReferenceList, value: "Device.WiFi.Radio.*.Channel", required: true }
+      responses:
+        "200":
+          description: The agent answered. Exactly one of `response` and `error` is present.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UspResult" }
+        "400": { $ref: "#/components/responses/Invalid" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: The agent is not reachable.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "504":
+          description: The request was sent and the agent did not answer within `wait`.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+
+  /v1/usp/agents/{endpoint_id}/credential:
+    parameters:
+      - $ref: "#/components/parameters/EndpointId"
+    put:
+      tags: [usp]
+      operationId: setUspCredential
+      summary: Set what an agent presents
+      x-required-scope: admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UspCredential" }
+      responses:
+        "204": { description: Stored. }
+        "400": { $ref: "#/components/responses/Invalid" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /v1/events:
+    get:
+      tags: [events]
+      operationId: streamEvents
+      summary: Stream events as they happen
+      description: |
+        A server-sent event stream. Each message's `data` is one
+        CloudEvents JSON object and its `event` field is the event type.
+
+        The stream is live only. Events that happened before the
+        connection opened, or while it was closed, are not replayed. A
+        consumer that must not miss events uses an output.
+      x-required-scope: read
+      parameters:
+        - name: type
+          in: query
+          description: Take only these event types. Repeat for several. A trailing `*` matches a prefix.
+          schema:
+            type: array
+            items: { type: string }
+          example: ["muster.usp.*"]
+        - name: subject
+          in: query
+          description: Take only events for this device.
+          schema: { type: string }
+      responses:
+        "200":
+          description: The stream.
+          content:
+            text/event-stream:
+              schema: { type: string }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+components:
+  securitySchemes:
+    token:
+      type: http
+      scheme: bearer
+      description: An API token from the config. Each operation names the scope it needs in `x-required-scope`.
+
+  parameters:
+    CwmpDeviceId:
+      name: device_id
+      in: path
+      required: true
+      description: |
+        `OUI-SerialNumber`, or `OUI-ProductClass-SerialNumber` when the
+        device reports a product class. Percent-encode each part.
+      schema: { type: string }
+      example: 00D09E-HG8245-48575443A1B2C3D4
+    EndpointId:
+      name: endpoint_id
+      in: path
+      required: true
+      description: The agent's USP Endpoint ID, percent-encoded.
+      schema: { type: string }
+      example: "os::00D09E-48575443A1B2C3D4"
+    Cursor:
+      name: cursor
+      in: query
+      schema: { type: string }
+    Limit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 1000, default: 100 }
+
+  responses:
+    Unauthorized:
+      description: No token, or one muster does not know.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    Forbidden:
+      description: The token lacks the scope this operation needs.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    NotFound:
+      description: No such device, agent or command.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    Invalid:
+      description: The request body is not valid.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    QueueFull:
+      description: The device already has as many queued commands as the config allows.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+
+  schemas:
+    Problem:
+      type: object
+      description: RFC 9457 problem details.
+      required: [type, title, status]
+      properties:
+        type: { type: string, format: uri-reference }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        request_id: { type: string }
+
+    Duration:
+      type: string
+      description: A number and a unit, such as `500ms`, `30s` or `5m`.
+      pattern: "^[0-9]+(ms|s|m|h)$"
+
+    CwmpDeviceIdentity:
+      type: object
+      required: [oui, serial_number]
+      properties:
+        oui: { type: string }
+        serial_number: { type: string }
+        product_class: { type: string }
+        manufacturer: { type: string }
+
+    CwmpDevice:
+      type: object
+      required: [id, identity, in_session, queued_commands]
+      properties:
+        id: { type: string }
+        identity: { $ref: "#/components/schemas/CwmpDeviceIdentity" }
+        first_seen: { type: string, format: date-time }
+        last_inform: { type: string, format: date-time }
+        last_event_codes:
+          type: array
+          items: { type: string }
+        source_address:
+          type: string
+          description: Where the last Inform came from.
+        in_session: { type: boolean }
+        connection_request_url:
+          type: string
+          description: As last reported. Absent if the device has never reported one.
+        queued_commands: { type: integer }
+
+    CwmpCredential:
+      type: object
+      properties:
+        username:
+          type: string
+          description: What the device presents to muster.
+        password:
+          type: string
+          format: password
+          writeOnly: true
+        connection_request_username:
+          type: string
+          description: What muster presents on a connection request.
+        connection_request_password:
+          type: string
+          format: password
+          writeOnly: true
+
+    CwmpCommandRequest:
+      type: object
+      required: [rpcs]
+      properties:
+        rpcs:
+          type: array
+          minItems: 1
+          maxItems: 64
+          items: { $ref: "#/components/schemas/CwmpRpc" }
+        connection_request:
+          type: boolean
+          default: false
+          description: Ask the device to connect now if it is not in session.
+        wait:
+          $ref: "#/components/schemas/Duration"
+          description: How long this call waits for the command to finish. Zero returns at once.
+          default: 0s
+        expires_in:
+          $ref: "#/components/schemas/Duration"
+          description: How long the command may stay queued.
+          default: 5m
+        hold:
+          $ref: "#/components/schemas/Duration"
+          description: |
+            How long the session stays open after this command, waiting
+            for another. Lets a caller read, decide and write in one
+            session. Bounded by the session timeout.
+          default: 0s
+
+    CwmpRpc:
+      description: One RPC, named as TR-069 names it, with its arguments.
+      oneOf:
+        - $ref: "#/components/schemas/GetParameterValues"
+        - $ref: "#/components/schemas/SetParameterValues"
+        - $ref: "#/components/schemas/GetParameterNames"
+        - $ref: "#/components/schemas/GetParameterAttributes"
+        - $ref: "#/components/schemas/SetParameterAttributes"
+        - $ref: "#/components/schemas/AddObject"
+        - $ref: "#/components/schemas/DeleteObject"
+        - $ref: "#/components/schemas/Download"
+        - $ref: "#/components/schemas/Upload"
+        - $ref: "#/components/schemas/ScheduleDownload"
+        - $ref: "#/components/schemas/CancelTransfer"
+        - $ref: "#/components/schemas/ChangeDUState"
+        - $ref: "#/components/schemas/ScheduleInform"
+        - $ref: "#/components/schemas/Reboot"
+        - $ref: "#/components/schemas/FactoryReset"
+        - $ref: "#/components/schemas/GetRPCMethods"
+      discriminator:
+        propertyName: method
+
+    ParameterValue:
+      type: object
+      required: [name, value]
+      properties:
+        name: { type: string }
+        value: { type: string }
+        type:
+          type: string
+          description: |
+            The XSD type, such as `xsd:string`, `xsd:boolean` or
+            `xsd:unsignedInt`. Required when setting: muster does not
+            know a parameter's type and does not guess it.
+
+    GetParameterValues:
+      type: object
+      required: [method, params]
+      properties:
+        method: { const: GetParameterValues }
+        params:
+          type: object
+          required: [parameter_names]
+          properties:
+            parameter_names:
+              type: array
+              minItems: 1
+              items: { type: string }
+              description: Full names, or partial paths ending in a dot.
+
+    SetParameterValues:
+      type: object
+      required: [method, params]
+      properties:
+        method: { const: SetParameterValues }
+        params:
+          type: object
+          required: [parameters]
+          properties:
+            parameters:
+              type: array
+              minItems: 1
+              items: { $ref: "#/components/schemas/ParameterValue" }
+            parameter_key: { type: string, maxLength: 32 }
+
+    GetParameterNames:
+      type: object
+      required: [method, params]
+      properties:
+        method: { const: GetParameterNames }
+        params:
+          type: object
+          required: [parameter_path, next_level]
+          properties:
+            parameter_path: { type: string }
+            next_level: { type: boolean }
+
+    GetParameterAttributes:
+      type: object
+      required: [method, params]
+      properties:
+        method: { const: GetParameterAttributes }
+        params:
+          type: object
+          required: [parameter_names]
+          properties:
+            parameter_names:
+              type: array
+              minItems: 1
+              items: { type: string }
+
+    SetParameterAttributes:
+      type: object
+      required: [method, params]
+      properties:
+        method: { const: SetParameterAttributes }
+        params:
+          type: object
+          required: [parameters]
+          properties:
+            parameters:
+              type: array
+              minItems: 1
+              items:
+                type: object
+                required: [name]
+                properties:
+                  name: { type: string }
+                  notification_change: { type: boolean, default: false }
+                  notification: { type: integer, minimum: 0, maximum: 6 }
+                  access_list_change: { type: boolean, default: false }
+                  access_list:
+                    type: array
+                    items: { type: string }
+
+    AddObject:
+      type: object
+      required: [method, params]
+      properties:
+        method: { const: AddObject }
+        params:
+          type: object
+          required: [object_name]
+          properties:
+            object_name:
+              type: string
+              description: The path of the multi-instance object, ending in a dot.
+            parameter_key: { type: string, maxLength: 32 }
+
+    DeleteObject:
+      type: object
+      required: [method, params]
+      properties:
+        method: { const: DeleteObject }
+        params:
+          type: object
+          required: [object_name]
+          properties:
+            object_name:
+              type: string
+              description: The path of the instance, ending in its number and a dot.
+            parameter_key: { type: string, maxLength: 32 }
+
+    Download:
+      type: object
+      required: [method, params]
+      properties:
+        method: { const: Download }
+        params:
+          type: object
+          required: [file_type, url]
+          properties:
+            command_key:
+              type: string
+              maxLength: 32
+              description: Returned untouched in the transfer's completion event.
+            file_type:
+              type: string
+              examples: ["1 Firmware Upgrade Image", "3 Vendor Configuration File"]
+            url: { type: string, format: uri }
+            username: { type: string }
+            password: { type: string, format: password, writeOnly: true }
+            file_size: { type: integer, minimum: 0, default: 0 }
+            target_filename: { type: string }
+            delay_seconds: { type: integer, minimum: 0, default: 0 }
+            success_url: { type: string }
+            failure_url: { type: string }
+
+    Upload:
+      type: object
+      required: [method, params]
+      properties:
+        method: { const: Upload }
+        params:
+          type: object
+          required: [file_type, url]
+          properties:
+            command_key: { type: string, maxLength: 32 }
+            file_type:
+              type: string
+              examples: ["1 Vendor Configuration File", "2 Vendor Log File"]
+            url: { type: string, format: uri }
+            username: { type: string }
+            password: { type: string, format: password, writeOnly: true }
+            delay_seconds: { type: integer, minimum: 0, default: 0 }
+
+    ScheduleDownload:
+      type: object
+      required: [method, params]
+      properties:
+        method: { const: ScheduleDownload }
+        params:
+          type: object
+          required: [file_type, url, time_windows]
+          properties:
+            command_key: { type: string, maxLength: 32 }
+            file_type: { type: string }
+            url: { type: string, format: uri }
+            username: { type: string }
+            password: { type: string, format: password, writeOnly: true }
+            file_size: { type: integer, minimum: 0, default: 0 }
+            target_filename: { type: string }
+            time_windows:
+              type: array
+              minItems: 1
+              maxItems: 2
+              items:
+                type: object
+                required: [window_start, window_end, window_mode, max_retries]
+                properties:
+                  window_start: { type: integer, minimum: 0 }
+                  window_end: { type: integer, minimum: 0 }
+                  window_mode: { type: string }
+                  user_message: { type: string }
+                  max_retries: { type: integer, minimum: -1 }
+
+    CancelTransfer:
+      type: object
+      required: [method, params]
+      properties:
+        method: { const: CancelTransfer }
+        params:
+          type: object
+          required: [command_key]
+          properties:
+            command_key: { type: string, maxLength: 32 }
+
+    ChangeDUState:
+      type: object
+      required: [method, params]
+      properties:
+        method: { const: ChangeDUState }
+        params:
+          type: object
+          required: [operations]
+          properties:
+            command_key: { type: string, maxLength: 32 }
+            operations:
+              type: array
+              minItems: 1
+              items:
+                type: object
+                required: [operation]
+                properties:
+                  operation: { enum: [install, update, uninstall] }
+                  url: { type: string, format: uri }
+                  uuid: { type: string }
+                  username: { type: string }
+                  password: { type: string, format: password, writeOnly: true }
+                  execution_env_ref: { type: string }
+                  version: { type: string }
+
+    ScheduleInform:
+      type: object
+      required: [method, params]
+      properties:
+        method: { const: ScheduleInform }
+        params:
+          type: object
+          required: [delay_seconds]
+          properties:
+            delay_seconds: { type: integer, minimum: 1 }
+            command_key: { type: string, maxLength: 32 }
+
+    Reboot:
+      type: object
+      required: [method]
+      properties:
+        method: { const: Reboot }
+        params:
+          type: object
+          properties:
+            command_key: { type: string, maxLength: 32 }
+
+    FactoryReset:
+      type: object
+      required: [method]
+      properties:
+        method: { const: FactoryReset }
+
+    GetRPCMethods:
+      type: object
+      required: [method]
+      properties:
+        method: { const: GetRPCMethods }
+
+    CwmpFault:
+      type: object
+      required: [code, string]
+      properties:
+        code:
+          type: integer
+          description: The CWMP fault code, 9000 to 9899.
+        string: { type: string }
+        parameter_faults:
+          type: array
+          description: Present on a `SetParameterValues` fault.
+          items:
+            type: object
+            required: [name, code, string]
+            properties:
+              name: { type: string }
+              code: { type: integer }
+              string: { type: string }
+
+    CwmpRpcResult:
+      type: object
+      required: [method, status]
+      properties:
+        method: { type: string }
+        status:
+          enum: [pending, completed, fault, not_sent]
+          description: |
+            `pending` has not been answered yet. `completed` carries
+            `response`. `fault` carries `fault`. `not_sent` followed a
+            fault, or the session ended first.
+        response:
+          type: object
+          description: |
+            The RPC's response arguments in snake case. For example
+            `GetParameterValues` returns `parameters`, a list of name,
+            value and type, and `AddObject` returns `instance_number`
+            and `status`.
+          additionalProperties: true
+        fault: { $ref: "#/components/schemas/CwmpFault" }
+
+    CwmpCommand:
+      type: object
+      required: [id, device_id, status, results, created_at, expires_at]
+      properties:
+        id: { type: string }
+        device_id: { type: string }
+        status:
+          enum: [queued, running, completed, faulted, expired, aborted, cancelled]
+          description: |
+            `queued` is waiting for a session. `running` is in one.
+            `completed` had every RPC answered without a fault.
+            `faulted` stopped at a fault. `expired` was never sent.
+            `aborted` lost its session part way. `cancelled` was removed
+            by a caller.
+        session_id: { type: string }
+        results:
+          type: array
+          description: One per RPC, in the order given.
+          items: { $ref: "#/components/schemas/CwmpRpcResult" }
+        connection_request:
+          $ref: "#/components/schemas/ConnectionRequestResult"
+          description: Present when the command asked for one and it was attempted.
+        created_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }
+        finished_at: { type: string, format: date-time }
+
+    ConnectionRequestResult:
+      type: object
+      required: [status, duration_ms]
+      properties:
+        status:
+          enum: [accepted, refused, unreachable, timeout]
+          description: |
+            `accepted` is a 200 or 204 from the device. `refused` is any
+            other answer, including a failed authentication.
+            `unreachable` could not connect.
+        http_status: { type: integer }
+        duration_ms: { type: integer }
+
+    UspAgent:
+      type: object
+      required: [endpoint_id, connected]
+      properties:
+        endpoint_id: { type: string }
+        connected:
+          type: boolean
+          description: True while a WebSocket is open. Always false for an agent known only over MQTT.
+        transports:
+          type: array
+          items: { enum: [websocket, mqtt] }
+        first_seen: { type: string, format: date-time }
+        last_seen: { type: string, format: date-time }
+        source_address: { type: string }
+
+    UspCredential:
+      type: object
+      properties:
+        username: { type: string }
+        password: { type: string, format: password, writeOnly: true }
+        certificate_fingerprint:
+          type: string
+          description: SHA-256 of the client certificate the agent must present, in hex.
+
+    UspRequest:
+      type: object
+      required: [request]
+      properties:
+        request:
+          type: object
+          description: |
+            A USP `Request` in the protobuf JSON mapping. Exactly one of
+            `get`, `get_supported_dm`, `get_instances`, `set`, `add`,
+            `delete`, `operate`, `get_supported_protocol`, `register` and
+            `deregister`, as `usp-msg` defines them.
+          minProperties: 1
+          maxProperties: 1
+          additionalProperties: true
+        wait:
+          $ref: "#/components/schemas/Duration"
+          description: How long to wait for the agent's answer.
+          default: 30s
+
+    UspResult:
+      type: object
+      required: [msg_id]
+      properties:
+        msg_id: { type: string }
+        response:
+          type: object
+          description: A USP `Response` in the protobuf JSON mapping.
+          additionalProperties: true
+        error:
+          type: object
+          description: A USP `Error` in the protobuf JSON mapping.
+          required: [err_code]
+          properties:
+            err_code: { type: integer }
+            err_msg: { type: string }
+            param_errs:
+              type: array
+              items:
+                type: object
+                properties:
+                  param_path: { type: string }
+                  err_code: { type: integer }
+                  err_msg: { type: string }

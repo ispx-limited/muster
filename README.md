@@ -9,7 +9,12 @@ state. Those belong to whatever drives it.
 
 ## Status
 
-Nothing runs yet. The repo holds the project scaffold only.
+Nothing runs yet. The repo holds the design:
+
+- [Architecture](docs/architecture.md): the components and what each holds
+- [API contract](api/openapi.yaml): the HTTP API, as OpenAPI
+- [Events](docs/events.md): the envelope and every event type
+- [Configuration](docs/configuration.md): listeners, TLS and outputs
 
 ## Build and test
 

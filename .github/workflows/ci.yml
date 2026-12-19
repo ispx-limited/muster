@@ -22,3 +22,12 @@ jobs:
           if [ -n "$out" ]; then echo "$out"; exit 1; fi
       - run: go vet ./...
       - run: go test -race ./...
+
+  contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npx -y @redocly/cli@2.97.0 lint api/openapi.yaml
