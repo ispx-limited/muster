@@ -9,12 +9,21 @@ state. Those belong to whatever drives it.
 
 ## Status
 
-Nothing runs yet. The repo holds the design:
+Nothing runs yet. The design:
 
 - [Architecture](docs/architecture.md): the components and what each holds
 - [API contract](api/openapi.yaml): the HTTP API, as OpenAPI
 - [Events](docs/events.md): the envelope and every event type
 - [Configuration](docs/configuration.md): listeners, TLS and outputs
+
+The packages ported so far, the wire layer:
+
+| Package | What it does |
+| --- | --- |
+| `cwmp/soap` | CWMP SOAP envelopes and faults |
+| `cwmp/inform` | Parses an Inform and writes the InformResponse |
+| `usp/codec` | Encodes and decodes USP Records and Messages |
+| `usp/endpoint` | Validates a USP Endpoint ID |
 
 ## Build and test
 
