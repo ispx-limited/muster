@@ -28,7 +28,7 @@ concurrency:
 
 jobs:
   publish:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     env:
       TAG: ${{ inputs.tag }}
       IMAGE: ghcr.io/${{ github.repository }}

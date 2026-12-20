@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   go:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -29,7 +29,7 @@ jobs:
           go test -race ./...
 
   contract:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -38,7 +38,7 @@ jobs:
       - run: npx -y @redocly/cli@2.97.0 lint api/openapi.yaml
 
   image:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
       - run: docker build -t muster:ci .
@@ -54,3 +54,7 @@ jobs:
                 scopes: [read]
           YAML
           docker run --rm -e MUSTER_API_TOKEN_CI=ci-token-0123456789 -v "$PWD/muster.yaml:/etc/muster/muster.yaml:ro" muster:ci -check -config /etc/muster/muster.yaml
+      # The runners are shared, so the image does not outlive the job.
+      - name: Remove the image
+        if: always()
+        run: docker image rm -f muster:ci || true
