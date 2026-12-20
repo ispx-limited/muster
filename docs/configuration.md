@@ -81,6 +81,7 @@ outputs:
     buffer: 10000
   - type: webhook
     url: "https://collector.example.net/muster"
+    secret: "${MUSTER_WEBHOOK_SECRET}"
     types: ["muster.usp.notify", "muster.cwmp.inform"]
     buffer: 1000
 ```

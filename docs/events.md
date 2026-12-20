@@ -37,6 +37,17 @@ is, and so is changing what a type means.
 
 A library user receives the same events as Go values and no envelope.
 
+## Outputs
+
+- **NATS** publishes each event on a subject made from a template, by
+  default `muster.events.{type}`, with the event `id` in the
+  `Nats-Msg-Id` header so a JetStream stream drops a repeat.
+- **Webhook** POSTs each event with `Content-Type:
+  application/cloudevents+json`. With a `secret` set, the
+  `Muster-Signature` header is `sha256=` and the HMAC-SHA256 of the body
+  in hex. Any answer but a 2xx is a failure. Redirects are not followed.
+- **The API's stream** (`GET /v1/events`) is live only.
+
 ## Delivery
 
 Events are delivered at most once per output. An output that cannot keep
@@ -58,15 +69,15 @@ as TR-069 describes for the device's user name.
 | --- | --- | --- |
 | `muster.cwmp.session.started` | An Inform was accepted | `session_id`, `device`, `event_codes`, `source_address` |
 | `muster.cwmp.inform` | Same moment, with the content | `session_id`, `device`, `event_codes`, `max_envelopes`, `current_time`, `retry_count`, `parameters` |
-| `muster.cwmp.rpc.completed` | The device answered a request, with a response or a fault | `session_id`, `command_id`, `index`, `method`, `status`, `response` or `fault` |
+| `muster.cwmp.rpc.completed` | The device answered one RPC of a command | `session_id`, `command_id`, `index`, `method`, `status`, `response` or `fault` |
 | `muster.cwmp.command.expired` | A queued command passed its expiry without a session | `command_id` |
 | `muster.cwmp.command.aborted` | The session ended before every request in a command was answered | `command_id`, `session_id`, `answered` |
 | `muster.cwmp.transfer.completed` | The device sent `TransferComplete` or `AutonomousTransferComplete` | `session_id`, `command_key`, `autonomous`, `start_time`, `complete_time`, `fault` |
 | `muster.cwmp.du_state_change.completed` | The device sent `DUStateChangeComplete` or its autonomous form | `session_id`, `command_key`, `autonomous`, `results` |
-| `muster.cwmp.download.requested` | The device sent `RequestDownload` | `session_id`, `file_type`, `file_type_arg` |
+| `muster.cwmp.download.requested` | The device sent `RequestDownload` | `session_id`, `file_type`, `file_type_args` |
 | `muster.cwmp.connection_request.completed` | A connection request was attempted | `status`, `duration_ms`, `error` |
 | `muster.cwmp.session.completed` | The session ended normally | `session_id`, `duration_ms`, `requests_sent`, `faults` |
-| `muster.cwmp.session.failed` | The session ended any other way | `session_id`, `reason`, `detail` |
+| `muster.cwmp.session.failed` | The session ended any other way | `session_id`, `duration_ms`, `requests_sent`, `faults`, `reason` |
 
 `device` is `oui`, `serial_number`, `product_class` and `manufacturer`
 as the Inform stated them. `parameters` is a list of `name`, `value`
@@ -82,11 +93,12 @@ ties a `TransferComplete` hours later to the `Download` that caused it.
 | --- | --- | --- |
 | `muster.usp.agent.connected` | An agent connected over WebSocket, or was first heard from over MQTT | `endpoint_id`, `transport`, `source_address` |
 | `muster.usp.agent.disconnected` | A WebSocket agent's connection closed | `endpoint_id`, `transport`, `reason` |
-| `muster.usp.notify` | An agent sent a `Notify` | `endpoint_id`, `subscription_id`, `notification`, and one of `event`, `value_change`, `object_creation`, `object_deletion`, `operation_complete`, `on_board_request` |
+| `muster.usp.notify` | An agent sent a `Notify` | `endpoint_id`, `msg_id`, `subscription_id`, `send_resp`, and one of `event`, `value_change`, `obj_creation`, `obj_deletion`, `oper_complete`, `on_board_req` |
 | `muster.usp.response.unmatched` | A response arrived that matches no request muster is waiting on | `endpoint_id`, `msg_id`, `msg_type` |
 
-The notification body is the USP message in the protobuf JSON mapping,
-with the field names TR-369 gives them.
+Apart from `endpoint_id` and `msg_id`, the payload is the USP `Notify`
+message in the protobuf JSON mapping, with the field names `usp-msg`
+gives them.
 
 ## Both protocols
 
