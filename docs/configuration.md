@@ -81,6 +81,7 @@ usp:
       password: "${MUSTER_MQTT_PASSWORD}"
       controller_topic: usp/v1/controller
       agent_topic: "usp/v1/agent/{endpoint_id}"
+      reply_to: true             # false for agents subscribed to their topic exactly
 
 bulkdata:
   listeners:
@@ -192,7 +193,11 @@ Endpoint ID and nowhere else under the controller topic. A Record whose
 `from_id` does not match the topic is dropped.
 
 An agent that gives no reply-to topic is answered on `agent_topic`, with
-`{endpoint_id}` filled in.
+`{endpoint_id}` filled in. muster appends its own reply-to
+(`/reply-to=<controller_topic>%2F<Endpoint ID>`) to the topic it sends
+on. An agent that subscribes to its own topic exactly, and not to the
+levels under it, never receives those: set `reply_to: false` for it, and
+the agent answers on the controller topic it is configured with.
 
 ## Bulk data
 
