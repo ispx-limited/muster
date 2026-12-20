@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"net/url"
 	"os"
 	"regexp"
 	"strings"
@@ -28,6 +29,7 @@ type Config struct {
 	Log      Log       `yaml:"log"`
 	CWMP     CWMP      `yaml:"cwmp"`
 	USP      USP       `yaml:"usp"`
+	BulkData BulkData  `yaml:"bulkdata"`
 	API      API       `yaml:"api"`
 	Metrics  Metrics   `yaml:"metrics"`
 	Store    StoreConf `yaml:"store"`
@@ -138,6 +140,24 @@ type MQTT struct {
 	CAFile          string `yaml:"ca_file"`
 	ControllerTopic string `yaml:"controller_topic"`
 	AgentTopic      string `yaml:"agent_topic"`
+}
+
+// BulkData is the HTTP collector for TR-157 bulk data reports.
+type BulkData struct {
+	Listeners []Listener `yaml:"listeners"`
+	// Realm is offered on a Basic challenge. Default muster-bulkdata.
+	Realm  string `yaml:"realm"`
+	Mirror Mirror `yaml:"mirror"`
+}
+
+// Mirror forwards a copy of each accepted report.
+type Mirror struct {
+	URL   string `yaml:"url"`
+	Token string `yaml:"token"`
+	// Apps limits the mirror to reports posted to /bulkdata/<app> for
+	// these apps. Empty mirrors every report.
+	Apps       []string `yaml:"apps"`
+	QueueBytes int      `yaml:"queue_bytes"`
 }
 
 // API is the HTTP API.
@@ -282,8 +302,17 @@ func (c *Config) check() error {
 	var errs []error
 	add := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
 
-	if len(c.CWMP.Listeners) == 0 && len(c.USP.WebSocket.Listeners) == 0 && len(c.USP.MQTT) == 0 {
-		add("nothing to listen on: set cwmp.listeners, usp.websocket.listeners or usp.mqtt")
+	if len(c.CWMP.Listeners) == 0 && len(c.USP.WebSocket.Listeners) == 0 && len(c.USP.MQTT) == 0 && len(c.BulkData.Listeners) == 0 {
+		add("nothing to listen on: set cwmp.listeners, usp.websocket.listeners, usp.mqtt or bulkdata.listeners")
+	}
+	for i, l := range c.BulkData.Listeners {
+		checkListener(add, fmt.Sprintf("bulkdata.listeners[%d]", i), l)
+	}
+	if m := c.BulkData.Mirror; m.URL != "" {
+		u, err := url.Parse(m.URL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+			add("bulkdata.mirror.url must be an http or https URL without credentials (put a token in bulkdata.mirror.token)")
+		}
 	}
 	for i, l := range c.CWMP.Listeners {
 		checkListener(add, fmt.Sprintf("cwmp.listeners[%d]", i), l)

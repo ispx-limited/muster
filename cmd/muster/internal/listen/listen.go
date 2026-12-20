@@ -33,6 +33,10 @@ type Options struct {
 	// stream or a held CWMP request needs.
 	WriteTimeout time.Duration
 	IdleTimeout  time.Duration
+	// ReadTimeout bounds reading a whole request. Zero is none.
+	ReadTimeout time.Duration
+	// MaxHeaderBytes bounds a request's headers. Zero is Go's default.
+	MaxHeaderBytes int
 }
 
 // Server is one open listener.
@@ -73,8 +77,10 @@ func Open(l config.Listener, h http.Handler, opts Options, logger *slog.Logger) 
 	srv := &http.Server{
 		Handler:           clientAddress(proxies, h),
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       opts.ReadTimeout,
 		WriteTimeout:      opts.WriteTimeout,
 		IdleTimeout:       opts.IdleTimeout,
+		MaxHeaderBytes:    opts.MaxHeaderBytes,
 		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelDebug),
 	}
 	return &Server{HTTP: srv, Listener: ln}, nil

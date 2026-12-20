@@ -101,6 +101,19 @@ Apart from `endpoint_id` and `msg_id`, the payload is the USP `Notify`
 message in the protobuf JSON mapping, with the field names `usp-msg`
 gives them.
 
+## Bulk data
+
+| Type | When | `data` |
+| --- | --- | --- |
+| `muster.bulkdata.report` | A device's report brought a collection muster had not delivered before | `device_id`, `device` (`oui`, `serial_number`), `collected_at`, `app`, `parameters` |
+
+One event per collection: a device that retained reports while the
+collector was away delivers several in one report. `parameters` are
+`name` and `value` pairs, the raw paths the device reported and their
+values as text. `collected_at` is the collection's own time, absent when
+the profile reports none. `app` is set for a report posted to
+`/bulkdata/<app>`. A collection delivered again is not published again.
+
 ## Both protocols
 
 | Type | When | `data` |

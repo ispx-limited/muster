@@ -37,6 +37,7 @@ flowchart TB
       cwmpl[CWMP listener<br/>HTTP or HTTPS]
       wsl[USP WebSocket listener]
       mqttc[USP MQTT client]
+      bulkl[Bulk data collector]
     end
     admit[Inform admission]
     auth[Authentication]
@@ -59,6 +60,8 @@ flowchart TB
   agent <--> broker[(MQTT broker)] <--> mqttc
   wsl --> hub
   mqttc --> hub
+  cpe -- bulk data reports --> bulkl
+  bulkl --> sink
 
   api -- CWMP commands --> queue
   queue --> engine
@@ -70,6 +73,7 @@ flowchart TB
   sink --> outputs
 
   auth --- creds
+  bulkl --- creds
   engine --- sess
   engine --- devs
   cr --- devs
@@ -162,6 +166,23 @@ off by default.
 
 USP has no queue here. An agent that is not reachable cannot be sent a
 request, and the caller is told so.
+
+### Bulk data collector
+
+A CWMP device's Bulk Data profile posts its reports over HTTP, outside
+any session, so the collector is a listener of its own: the burst of
+retained reports a fleet delivers after an outage cannot crowd the CWMP
+endpoint. A report is identified by the credential it presents and
+nothing else, a collection delivered twice is emitted once, and per
+device and in total the collector bounds what it will take, answering
+`429` or `503` so the device keeps the report and delivers it again.
+Decoding is shared with USP, where an agent carries the same JSON report
+in a Notify.
+
+A mirror can forward a copy of each accepted report, unchanged, to a
+service the devices cannot reach themselves, such as an analytics
+service on a network where the ACS is the only address a gateway may
+talk to. It never slows or fails a report.
 
 ### Event sink
 

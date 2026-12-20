@@ -1,6 +1,7 @@
 // Package app assembles the binary: the store, the command queue, the
-// CWMP engine with the queue's driver, the USP controller, the event
-// bus and the API, and the sinks that join them. Listeners and the
+// CWMP engine with the queue's driver, the USP controller, the bulk
+// data collector, the event bus and the API, and the sinks that join
+// them. Listeners and the
 // config file are main's.
 package app
 
@@ -37,6 +38,9 @@ type Config struct {
 	// USP: EndpointID is required. Sink is set here.
 	USP usp.Config[string]
 
+	// BulkData is the HTTP bulk data collector.
+	BulkData BulkDataConfig
+
 	// MaxWait caps how long an API call waits for a device.
 	MaxWait time.Duration
 	// OutboundAllow lists prefixes connection requests may reach despite
@@ -52,6 +56,9 @@ type App struct {
 	CWMP  *cwmp.Handler[string]
 	USP   *usp.Controller[string]
 	API   http.Handler
+	// BulkData is the HTTP bulk data collector, served on its own
+	// listeners.
+	BulkData http.Handler
 }
 
 // New assembles the binary.
@@ -96,7 +103,8 @@ func New(cfg Config) (*App, error) {
 		queue.Close()
 		return nil, err
 	}
-	a := &App{Bus: bus, Store: cfg.Store, Queue: queue, CWMP: handler, USP: controller}
+	a := &App{Bus: bus, Store: cfg.Store, Queue: queue, CWMP: handler, USP: controller,
+		BulkData: newBulkData(cfg.BulkData, cfg.Store, bus, cfg.Logger)}
 	a.API = api.New(api.Config[string, string]{
 		Version:   cfg.Version,
 		Tokens:    cfg.Tokens,

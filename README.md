@@ -41,9 +41,12 @@ Before 1.0, so the API and the events can still change.
   Basic, connection requests over HTTP.
 - **USP:** the WebSocket MTP served, and MQTT 3.1.1 to the operator's
   broker. A program using the library can carry USP over any transport.
+- **Bulk data:** the TR-157 HTTP collector a CWMP device's Bulk Data
+  profile posts JSON reports to, and the decoder for the same report a
+  USP agent sends in a Notify.
 - **Not supported:** XMPP and STUN connection requests, USP over STOMP,
-  USP end-to-end session contexts, the HTTP bulk data collector, Kafka
-  and RabbitMQ outputs.
+  USP end-to-end session contexts, CSV bulk data reports, Kafka and
+  RabbitMQ outputs.
 
 ## As a library
 
@@ -59,6 +62,7 @@ The protocol packages are a Go library with no dependency on the binary:
 | `usp` | The USP controller: agents connect over WebSocket or a transport the program runs, requests go out and are matched to their responses, notifications are reported |
 | `usp/codec` | Encodes and decodes USP Records and Messages |
 | `usp/endpoint` | Validates a USP Endpoint ID |
+| `bulkdata` | Decodes TR-157 bulk data reports and serves the HTTP collector devices post them to |
 
 [Architecture](docs/architecture.md) describes how they fit together and
 the contract a program implements to drive a CWMP session.

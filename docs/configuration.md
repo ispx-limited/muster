@@ -82,6 +82,16 @@ usp:
       controller_topic: usp/v1/controller
       agent_topic: "usp/v1/agent/{endpoint_id}"
 
+bulkdata:
+  listeners:
+    - address: ":7557"
+  realm: muster-bulkdata
+  mirror:
+    url: "https://analytics.example.net/ingest"
+    token: "${MUSTER_MIRROR_TOKEN}"
+    apps: []                   # empty mirrors every report
+    queue_bytes: 8388608
+
 api:
   address: "127.0.0.1:8080"
   max_wait: 60s
@@ -113,7 +123,8 @@ outputs:
     buffer: 1000
 ```
 
-Only one listener of any kind and one API token are required. The
+Only one listener of any kind (CWMP, USP or bulk data) and one API
+token are required. The
 values shown under `cwmp.auth`, `cwmp.session`, `cwmp.connection_request`
 and `cwmp.commands`, and the API's `address` and `max_wait`, are the
 defaults.
@@ -182,6 +193,38 @@ Endpoint ID and nowhere else under the controller topic. A Record whose
 
 An agent that gives no reply-to topic is answered on `agent_topic`, with
 `{endpoint_id}` filled in.
+
+## Bulk data
+
+A CWMP device with a Bulk Data profile (`Protocol` HTTP, `EncodingType`
+JSON) posts its reports to `/bulkdata` on a `bulkdata` listener. Set
+the profile's `HTTP.URL` to that address, `HTTP.Username` to the
+device's ID as muster names it (`GET /v1/cwmp/devices`), and
+`HTTP.Password` to the `bulkdata_password` in the device's credential,
+`PUT /v1/cwmp/devices/{id}/credential`. The device need not have
+connected over CWMP first. An app on the device posts to
+`/bulkdata/<app>` with the same credential.
+
+A report is identified by its credential and nothing else; one that
+resolves to no device is answered `401`. Each new collection becomes a
+`muster.bulkdata.report` [event](events.md), and a collection delivered
+twice is published once. Per device the collector admits thirty reports
+a minute after a burst of ten and answers `429` beyond that; a report
+above 4 MiB is answered `413`; it keeps at most 100 collections of a
+report and 5,000 parameters of a collection; past 256 reports at once it
+answers `503`, so the device keeps the report and delivers it again.
+The credential travels as HTTP Basic, so serve the listener with `tls`
+or behind a proxy that terminates it.
+
+Some devices end each report with a NUL, an ARRIS NVG578LX among
+them. Trailing NULs are ignored.
+
+With `mirror.url` set, a copy of each accepted report that brought a new
+collection is posted there unchanged, with `mirror.token` as a Bearer
+token and the device in `X-Device-SerialNumber` and `X-Device-OUI` (and
+the app in `X-Device-App`). The mirror waits in a queue in memory of at
+most `queue_bytes`, dropping the oldest when full, and sends each report
+once with a five second timeout. It never slows or fails a report.
 
 ## Store
 

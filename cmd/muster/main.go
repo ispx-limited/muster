@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/ispx-limited/muster/bulkdata"
 	"github.com/ispx-limited/muster/cmd/muster/internal/api"
 	"github.com/ispx-limited/muster/cmd/muster/internal/app"
 	"github.com/ispx-limited/muster/cmd/muster/internal/commands"
@@ -136,6 +137,11 @@ func run(cfg *config.Config, logger *slog.Logger) error {
 		tokens[i] = api.Token{Name: t.Name, Value: t.Value, Scopes: scopes}
 	}
 
+	var mirror *bulkdata.Mirror
+	if m := cfg.BulkData.Mirror; m.URL != "" {
+		mirror = &bulkdata.Mirror{URL: m.URL, Token: m.Token, Apps: m.Apps, MaxQueueBytes: m.QueueBytes, Logger: logger}
+	}
+
 	a, err := app.New(app.Config{
 		Instance: cfg.Instance,
 		Version:  version,
@@ -150,6 +156,7 @@ func run(cfg *config.Config, logger *slog.Logger) error {
 		},
 		ConnectionRequestTimeout: cfg.CWMP.ConnectionRequest.Timeout.Duration,
 		USP:                      ucfg,
+		BulkData:                 app.BulkDataConfig{Realm: cfg.BulkData.Realm, Mirror: mirror},
 		MaxWait:                  cfg.API.MaxWait.Duration,
 		OutboundAllow:            cfg.Outbound.Allow,
 	})
@@ -209,6 +216,14 @@ func run(cfg *config.Config, logger *slog.Logger) error {
 			return err
 		}
 	}
+	// A report is one small document. The timeouts are what stop a device
+	// on a bad line, or anyone else, holding a connection open.
+	bulkOpts := listen.Options{ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 16 << 10}
+	for _, l := range cfg.BulkData.Listeners {
+		if err := open(l, a.BulkData, bulkOpts, "bulkdata"); err != nil {
+			return err
+		}
+	}
 	if err := open(config.Listener{Address: cfg.API.Address, TLS: cfg.API.TLS}, a.API, listen.Options{IdleTimeout: 2 * time.Minute}, "api"); err != nil {
 		return err
 	}
@@ -226,6 +241,10 @@ func run(cfg *config.Config, logger *slog.Logger) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	if mirror != nil {
+		go mirror.Run(ctx)
+		logger.Info("mirroring bulk data reports", "url", cfg.BulkData.Mirror.URL, "apps", cfg.BulkData.Mirror.Apps)
+	}
 	failed := make(chan error, len(servers))
 	var wg sync.WaitGroup
 	for _, s := range servers {

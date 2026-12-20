@@ -131,13 +131,27 @@ func TestDocumentedExample(t *testing.T) {
 		"MUSTER_STORE_KEY":              strings.Repeat("01", 32),
 		"MUSTER_WEBHOOK_SECRET":         "shh",
 		"MUSTER_MQTT_PASSWORD":          "broker-password",
+		"MUSTER_MIRROR_TOKEN":           "mirror-token",
 		"MUSTER_API_TOKEN_PROVISIONING": "0123456789abcdef",
 		"MUSTER_API_TOKEN_OPERATOR":     "fedcba9876543210",
 	}))
 	if err != nil {
 		t.Fatalf("the documented example does not load: %v", err)
 	}
-	if len(c.CWMP.Listeners) != 4 || len(c.Outputs) != 2 || len(c.USP.MQTT) != 1 {
+	if len(c.CWMP.Listeners) != 4 || len(c.Outputs) != 2 || len(c.USP.MQTT) != 1 ||
+		len(c.BulkData.Listeners) != 1 || c.BulkData.Mirror.Token != "mirror-token" {
 		t.Errorf("example read as %+v", c)
+	}
+}
+
+func TestBulkDataOnItsOwnAndAMirrorURLWithCredentials(t *testing.T) {
+	base := "api:\n  tokens:\n    - name: ops\n      scopes: [read]\nbulkdata:\n  listeners:\n    - address: \":7557\"\n"
+	lookup := env(map[string]string{"MUSTER_API_TOKEN_OPS": "0123456789abcdef"})
+	if _, err := Parse([]byte(base), lookup); err != nil {
+		t.Fatalf("a bulk data listener alone: %v", err)
+	}
+	_, err := Parse([]byte(base+"  mirror:\n    url: \"https://user:pass@analytics.example.net/ingest\"\n"), lookup)
+	if err == nil || !strings.Contains(err.Error(), "bulkdata.mirror.url") {
+		t.Fatalf("a mirror URL with credentials: %v", err)
 	}
 }

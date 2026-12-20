@@ -31,6 +31,10 @@ type CWMPCredential struct {
 	Password                  string `json:"password"`
 	ConnectionRequestUsername string `json:"connection_request_username"`
 	ConnectionRequestPassword string `json:"connection_request_password"`
+	// BulkDataPassword admits the device's bulk data reports, presented
+	// with HTTP Basic and the device's ID as the user name. Empty
+	// refuses them.
+	BulkDataPassword string `json:"bulkdata_password,omitempty"`
 }
 
 // SawCWMP records an Inform. It does not block; the write happens within

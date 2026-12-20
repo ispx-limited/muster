@@ -567,6 +567,14 @@ components:
           type: string
           format: password
           writeOnly: true
+        bulkdata_password:
+          type: string
+          format: password
+          writeOnly: true
+          description: >-
+            Admits the device's bulk data reports at the bulk data
+            collector, presented with HTTP Basic and the device's ID as the
+            user name. Absent or empty refuses them.
 
     CwmpCommandRequest:
       type: object
