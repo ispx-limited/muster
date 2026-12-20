@@ -37,7 +37,7 @@ func (m *CWMP) SessionEnded(d time.Duration, err error) {
 	switch {
 	case err == nil:
 		m.sessionsDone.Add(1)
-	case errors.Is(err, cwmp.ErrCPETimeout), errors.Is(err, cwmp.ErrHoldTimeout), errors.Is(err, cwmp.ErrSessionTimeout):
+	case errors.Is(err, cwmp.ErrCPETimeout), errors.Is(err, cwmp.ErrHoldTimeout):
 		m.sessionsTimedOut.Add(1)
 	default:
 		m.sessionsFailed.Add(1)

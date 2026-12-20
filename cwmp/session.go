@@ -19,13 +19,17 @@ var (
 	ErrSessionEnded = errors.New("cwmp: session ended")
 
 	// The reasons a session ends other than its driver returning.
-	ErrCPEGone        = errors.New("cwmp: the CPE closed the connection")
-	ErrCPEFinished    = errors.New("cwmp: the CPE ended the session while an RPC was outstanding")
-	ErrCPETimeout     = errors.New("cwmp: the CPE did not send its next request in time")
-	ErrHoldTimeout    = errors.New("cwmp: the driver neither sent an RPC nor returned in time")
-	ErrSessionTimeout = errors.New("cwmp: the session ran past its budget")
-	ErrSuperseded     = errors.New("cwmp: the CPE opened a new session")
-	ErrShutdown       = errors.New("cwmp: the server is shutting down")
+	ErrCPEGone     = errors.New("cwmp: the CPE closed the connection")
+	ErrCPEFinished = errors.New("cwmp: the CPE ended the session while an RPC was outstanding")
+	ErrCPETimeout  = errors.New("cwmp: the CPE did not send its next request within the session TTL")
+	ErrHoldTimeout = errors.New("cwmp: the driver neither sent an RPC nor returned in time")
+	ErrSuperseded  = errors.New("cwmp: the CPE opened a new session")
+	ErrShutdown    = errors.New("cwmp: the server is shutting down")
+
+	// ErrNoAnswer is returned by Do when the CPE sent an empty POST
+	// instead of answering, with ContinueOnEmptyAnswer set. The session
+	// is still open.
+	ErrNoAnswer = errors.New("cwmp: the CPE sent no answer")
 )
 
 // Fault is a CWMP fault the CPE returned for an RPC. The session stays
@@ -113,8 +117,6 @@ type Session[A any] struct {
 	endErr  error
 
 	mu       sync.Mutex
-	deadline *time.Timer
-	ends     time.Time
 	state    sessionState
 	driving  bool
 	cpeTimer *time.Timer
@@ -180,7 +182,7 @@ func (s *Session[A]) Do(ctx context.Context, req rpc.Request) (*Response, error)
 
 	// A deadline on ctx is how long the caller will wait for this answer,
 	// and the CPE is given that long: a whole-tree read can take minutes.
-	wait := s.h.cfg.CPETimeout
+	wait := s.h.cfg.SessionTTL
 	if d, ok := ctx.Deadline(); ok && time.Until(d) > wait {
 		wait = min(time.Until(d), maxAnswerWait)
 	}
@@ -205,6 +207,9 @@ func (s *Session[A]) Do(ctx context.Context, req rpc.Request) (*Response, error)
 		return nil, ctx.Err()
 	}
 
+	if r.env == nil {
+		return nil, ErrNoAnswer
+	}
 	if r.env.Body.Method == "Fault" {
 		f := &Fault{Method: req.Method()}
 		if cpe, err := soap.ParseFault(r.env.Body.InnerXML); err == nil {
@@ -241,9 +246,6 @@ func (s *Session[A]) end(err error) {
 		if s.cpeTimer != nil {
 			s.cpeTimer.Stop()
 		}
-		if s.deadline != nil {
-			s.deadline.Stop()
-		}
 		sent, faults := s.sent, s.faults
 		s.mu.Unlock()
 		close(s.ended)
@@ -260,22 +262,19 @@ func (s *Session[A]) end(err error) {
 	})
 }
 
-// armCPETimer starts the wait for the CPE's next request.
-func (s *Session[A]) armCPETimer() { s.armCPETimerFor(s.h.cfg.CPETimeout) }
+// armCPETimer starts the wait for the CPE's next request: the session
+// TTL, from now.
+func (s *Session[A]) armCPETimer() { s.armCPETimerFor(s.h.cfg.SessionTTL) }
 
-// armCPETimerFor starts a wait of d, and keeps the session open at least
-// that long.
+// armCPETimerFor starts a wait of d, or of the TTL if that is longer.
 func (s *Session[A]) armCPETimerFor(d time.Duration) {
+	d = max(d, s.h.cfg.SessionTTL)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.cpeTimer != nil {
 		s.cpeTimer.Stop()
 	}
 	s.cpeTimer = time.AfterFunc(d, func() { s.end(ErrCPETimeout) })
-	if until := time.Now().Add(d); until.After(s.ends) && s.deadline != nil {
-		s.ends = until
-		s.deadline.Reset(time.Until(until))
-	}
 }
 
 // stopCPETimer stops the wait for the CPE's request, which has

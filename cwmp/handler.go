@@ -60,14 +60,29 @@ type Config[A any] struct {
 	// for none.
 	BootstrapReserve int
 
-	// CPETimeout is how long the CPE has to send its next request after
-	// each response. Default 30s.
-	CPETimeout time.Duration
-	// HoldTimeout is how long a CPE's request is held open while the
-	// driver decides what to send. Default 30s.
+	// SessionTTL is how long a session waits for the CPE's next request;
+	// each request starts it again, and a session has no limit on its
+	// whole length. Default 5m. An RPC whose Do context has a later
+	// deadline keeps the session open until then, at most an hour.
+	SessionTTL time.Duration
+	// HoldTimeout bounds how long a CPE's request is held while the
+	// driver decides what to send; past it the session ends. Default
+	// 30s. Negative for no bound, for a driver that bounds its own work.
 	HoldTimeout time.Duration
-	// SessionTimeout bounds a whole session. Default 5m.
-	SessionTimeout time.Duration
+
+	// AcceptOutsideSession answers the RPCs a CPE may send the ACS
+	// (TransferComplete, DUStateChangeComplete, their autonomous forms,
+	// RequestDownload, GetRPCMethods) when they arrive without a session,
+	// and challenges before reading the body only a request that carries
+	// no session cookie at all. Off by default: a session starts with an
+	// authenticated Inform, and nothing else is answered without one.
+	// Herder answers them, so a host taking its place sets this.
+	AcceptOutsideSession bool
+	// ContinueOnEmptyAnswer keeps the session when the CPE sends an
+	// empty POST while an RPC is outstanding: Do returns ErrNoAnswer and
+	// the driver carries on. Off by default: an empty POST says the CPE
+	// has nothing more to send, and the session ends.
+	ContinueOnEmptyAnswer bool
 
 	CookiePath   string
 	CookieSecure bool
@@ -104,14 +119,11 @@ func New[A any](cfg Config[A]) (*Handler[A], error) {
 	if cfg.BootstrapReserve == 0 {
 		cfg.BootstrapReserve = cfg.MaxConcurrentInforms / 4
 	}
-	if cfg.CPETimeout <= 0 {
-		cfg.CPETimeout = 30 * time.Second
+	if cfg.SessionTTL <= 0 {
+		cfg.SessionTTL = 5 * time.Minute
 	}
-	if cfg.HoldTimeout <= 0 {
+	if cfg.HoldTimeout == 0 {
 		cfg.HoldTimeout = 30 * time.Second
-	}
-	if cfg.SessionTimeout <= 0 {
-		cfg.SessionTimeout = 5 * time.Minute
 	}
 	if cfg.CookiePath == "" {
 		cfg.CookiePath = "/"
@@ -182,15 +194,23 @@ func (h *Handler[A]) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s, hadCookie := h.lookup(r)
-	// A session whose CPE timer has fired is over, whatever the map says.
+	// A session whose TTL has run out is over, whatever the map says.
 	if s != nil && !s.stopCPETimer() {
 		s = nil
 	}
 
 	// Challenge before reading the body of a request that opens a
 	// session without a credential: it is the first request of every
-	// Digest session, and its body is about to be sent again.
-	if h.cfg.Auth != nil && s == nil && r.ContentLength != 0 && r.Header.Get("Authorization") == "" {
+	// Digest session, and its body is about to be sent again. Accepting
+	// RPCs outside a session, only a request with no cookie at all is
+	// challenged here, as Herder does: one with a stale cookie is read,
+	// and an Inform among them is challenged when it fails to
+	// authenticate.
+	unopened := s == nil
+	if h.cfg.AcceptOutsideSession {
+		unopened = !hadCookie
+	}
+	if h.cfg.Auth != nil && unopened && r.ContentLength != 0 && r.Header.Get("Authorization") == "" {
 		h.cfg.Auth.Challenge(w, false)
 		return
 	}
@@ -221,12 +241,8 @@ func (h *Handler[A]) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		state := s.state
 		s.mu.Unlock()
-		switch state {
-		case stateAwaiting:
+		if state == stateAwaiting {
 			h.answer(w, r, s, body)
-			return
-		case stateHeld:
-			http.Error(w, "a request for this session is already open", http.StatusConflict)
 			return
 		}
 	}
@@ -236,15 +252,19 @@ func (h *Handler[A]) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // request handles a CPE's own request: an Inform, or within a session
 // one of the RPCs a CPE may send the ACS.
 func (h *Handler[A]) request(w http.ResponseWriter, r *http.Request, s *Session[A], body []byte) {
-	if s == nil && bytes.Contains(body, informSniff) {
+	if bytes.Contains(body, informSniff) {
 		h.mu.Lock()
 		draining := h.draining
 		h.mu.Unlock()
 		if draining {
 			w.Header().Set("Retry-After", "5")
-			http.Error(w, "this instance is stopping", http.StatusServiceUnavailable)
+			http.Error(w, "instance is shutting down", http.StatusServiceUnavailable)
 			return
 		}
+	}
+	// Only a request that opens a session takes an admission slot: a
+	// session's own requests are not shed because one mentions Inform.
+	if s == nil && bytes.Contains(body, informSniff) {
 		gate := h.adm.admit(body)
 		if gate == nil {
 			h.cfg.Metrics.InformShed()
@@ -277,15 +297,17 @@ func (h *Handler[A]) request(w http.ResponseWriter, r *http.Request, s *Session[
 		h.fault(w, s, cwmpID, ns, soap.FaultInvalidArguments, "SOAP body must contain exactly one RPC element")
 		return
 	}
+	if env.Body.Method == "Inform" && soap.IsCWMPNamespace(ns) {
+		h.inform(w, r, s, env, cwmpID, ns)
+		return
+	}
+	// Outside the CWMP namespaces nothing is supported, session or not,
+	// and that is said first, as Herder does.
 	if !soap.IsCWMPNamespace(ns) {
 		h.fault(w, s, cwmpID, ns, soap.FaultMethodNotSupported, "")
 		return
 	}
-	if env.Body.Method == "Inform" {
-		h.inform(w, r, s, env, cwmpID, ns)
-		return
-	}
-	if s == nil {
+	if s == nil && !h.cfg.AcceptOutsideSession {
 		// A session starts with an Inform. Nothing else is accepted from a
 		// CPE that has not authenticated.
 		h.fault(w, nil, cwmpID, ns, soap.FaultRequestDenied, "a session starts with an Inform")
@@ -300,8 +322,12 @@ func (h *Handler[A]) inform(w http.ResponseWriter, r *http.Request, prev *Sessio
 		h.fault(w, prev, cwmpID, ns, soap.FaultInvalidArguments, "Failed to parse Inform")
 		return
 	}
-	if req.DeviceID.OUI == "" || req.DeviceID.SerialNumber == "" {
-		h.fault(w, prev, cwmpID, ns, soap.FaultInvalidArguments, "DeviceId needs an OUI and a SerialNumber")
+	if req.DeviceID.OUI == "" {
+		h.fault(w, prev, cwmpID, ns, soap.FaultInvalidArguments, "Missing DeviceId.OUI")
+		return
+	}
+	if req.DeviceID.SerialNumber == "" {
+		h.fault(w, prev, cwmpID, ns, soap.FaultInvalidArguments, "Missing DeviceId.SerialNumber")
 		return
 	}
 	codes := make([]string, len(req.Events))
@@ -315,7 +341,7 @@ func (h *Handler[A]) inform(w http.ResponseWriter, r *http.Request, prev *Sessio
 		admission, err = h.cfg.Auth.Authenticate(r, auth.Identity{DeviceID: req.DeviceID, EventCodes: codes})
 		if err != nil {
 			if prev != nil {
-				prev.end(ErrSuperseded)
+				prev.armCPETimer()
 			}
 			h.refuse(w, req.DeviceID, source, err)
 			return
@@ -341,8 +367,6 @@ func (h *Handler[A]) refuse(w http.ResponseWriter, dev inform.DeviceID, source s
 	switch {
 	case errors.Is(err, auth.ErrStaleNonce):
 		h.cfg.Auth.Challenge(w, true)
-	case errors.Is(err, auth.ErrMissing):
-		h.cfg.Auth.Challenge(w, false)
 	case errors.Is(err, auth.ErrRateLimited):
 		http.Error(w, "too many requests", http.StatusTooManyRequests)
 	case errors.Is(err, auth.ErrUnavailable):
@@ -354,8 +378,9 @@ func (h *Handler[A]) refuse(w http.ResponseWriter, dev inform.DeviceID, source s
 	}
 }
 
-// cpeRPC answers an RPC the CPE sends the ACS within a session, and
-// reports it. An acknowledgement never waits on anything: a CPE retries
+// cpeRPC answers an RPC the CPE sends the ACS, and reports it. s is nil
+// for one that arrived outside a session (AcceptOutsideSession). An
+// acknowledgement never waits on anything: a CPE retries
 // TransferComplete in every session until it is acknowledged.
 func (h *Handler[A]) cpeRPC(w http.ResponseWriter, s *Session[A], env *soap.Envelope, cwmpID, ns string) {
 	var (
@@ -368,7 +393,7 @@ func (h *Handler[A]) cpeRPC(w http.ResponseWriter, s *Session[A], env *soap.Enve
 	case "TransferComplete", "AutonomousTransferComplete":
 		tc, perr := rpc.ParseTransferComplete(env.Body.InnerXML)
 		if perr != nil {
-			h.fault(w, s, cwmpID, ns, soap.FaultInvalidArguments, "Failed to parse "+method)
+			h.fault(w, s, cwmpID, ns, soap.FaultInvalidArguments, "Failed to parse TransferComplete")
 			return
 		}
 		autonomous := method == "AutonomousTransferComplete"
@@ -381,7 +406,7 @@ func (h *Handler[A]) cpeRPC(w http.ResponseWriter, s *Session[A], env *soap.Enve
 	case "DUStateChangeComplete", "AutonomousDUStateChangeComplete":
 		du, perr := rpc.ParseDUStateChangeComplete(env.Body.InnerXML)
 		if perr != nil {
-			h.fault(w, s, cwmpID, ns, soap.FaultInvalidArguments, "Failed to parse "+method)
+			h.fault(w, s, cwmpID, ns, soap.FaultInvalidArguments, "Failed to parse DUStateChangeComplete")
 			return
 		}
 		autonomous := method == "AutonomousDUStateChangeComplete"
@@ -408,16 +433,23 @@ func (h *Handler[A]) cpeRPC(w http.ResponseWriter, s *Session[A], env *soap.Enve
 		h.fault(w, s, cwmpID, ns, soap.FaultInternalError, "")
 		return
 	}
-	s.armCPETimer()
-	h.writeSOAP(w, s.id, resp)
+	if s != nil {
+		s.armCPETimer()
+	}
+	// No cookie: the session's was set with the InformResponse, and a
+	// minimal CPE cookie parser is asked to read as few as possible.
+	w.Header().Set("Content-Type", contentType)
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(resp)
 }
 
 func (h *Handler[A]) emptyPost(w http.ResponseWriter, r *http.Request, s *Session[A], hadCookie bool) {
 	if s == nil {
 		if hadCookie {
 			// The session is already over: answering 204 again is what
-			// the CPE needs to end its side.
-			h.closeSession(w)
+			// the CPE needs to end its side. The cookie is left alone.
+			w.Header().Set("Connection", "close")
+			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 		http.Error(w, "no active session", http.StatusBadRequest)
@@ -435,10 +467,30 @@ func (h *Handler[A]) emptyPost(w http.ResponseWriter, r *http.Request, s *Sessio
 		s.startDriver()
 		h.pump(w, r, s)
 	case stateAwaiting:
-		s.end(ErrCPEFinished)
-		h.closeSession(w)
+		if !h.cfg.ContinueOnEmptyAnswer {
+			s.end(ErrCPEFinished)
+			h.closeSession(w)
+			return
+		}
+		s.mu.Lock()
+		s.state = stateHeld
+		s.mu.Unlock()
+		select {
+		case s.in <- reply{}:
+		case <-s.driveDone:
+			s.end(s.driverResult())
+			h.closeSession(w)
+			return
+		case <-s.ended:
+			h.closeSession(w)
+			return
+		}
+		h.pump(w, r, s)
 	default:
-		http.Error(w, "a request for this session is already open", http.StatusConflict)
+		// A request is already held for this session, and the CPE has sent
+		// another: the first is taken to be gone, so this one is held in
+		// its place.
+		h.pump(w, r, s)
 	}
 }
 
@@ -470,8 +522,12 @@ func (h *Handler[A]) answer(w http.ResponseWriter, r *http.Request, s *Session[A
 // pump holds the CPE's request until the driver sends an RPC or
 // returns.
 func (h *Handler[A]) pump(w http.ResponseWriter, r *http.Request, s *Session[A]) {
-	hold := time.NewTimer(h.cfg.HoldTimeout)
-	defer hold.Stop()
+	var holdC <-chan time.Time
+	if h.cfg.HoldTimeout > 0 {
+		hold := time.NewTimer(h.cfg.HoldTimeout)
+		defer hold.Stop()
+		holdC = hold.C
+	}
 	select {
 	case o := <-s.out:
 		s.mu.Lock()
@@ -487,13 +543,16 @@ func (h *Handler[A]) pump(w http.ResponseWriter, r *http.Request, s *Session[A])
 	case <-s.driveDone:
 		s.end(s.driverResult())
 		h.closeSession(w)
-	case <-hold.C:
+	case <-holdC:
 		s.end(ErrHoldTimeout)
 		h.closeSession(w)
 	case <-s.ended:
 		h.closeSession(w)
 	case <-r.Context().Done():
-		s.end(ErrCPEGone)
+		// The CPE gave up waiting on this request. The session is not
+		// over: its next request takes the place of this one, as Herder
+		// lets it, and the TTL ends the session if none comes.
+		s.armCPETimer()
 	}
 }
 
@@ -514,9 +573,6 @@ func (h *Handler[A]) open(req *inform.Request, ns string, admission A, source st
 		ended:     make(chan struct{}),
 		driveDone: make(chan struct{}),
 	}
-	// The session's budget, which an RPC given longer to answer extends.
-	s.ends = s.started.Add(h.cfg.SessionTimeout)
-	s.deadline = time.AfterFunc(h.cfg.SessionTimeout, func() { s.end(ErrSessionTimeout) })
 
 	device := req.DeviceID.ID()
 	h.mu.Lock()
@@ -604,23 +660,16 @@ func (h *Handler[A]) writeRPC(w http.ResponseWriter, r *http.Request, sessionID 
 	return r.Context().Err()
 }
 
-// fault answers with a SOAP fault, which TR-069 carries in a 200.
+// fault answers with a SOAP fault, which TR-069 carries in a 200, in
+// the namespace the CPE used and with no cookie.
 func (h *Handler[A]) fault(w http.ResponseWriter, s *Session[A], cwmpID, ns string, code int, message string) {
-	if !soap.IsCWMPNamespace(ns) {
-		ns = "urn:dslforum-org:cwmp-1-0"
-	}
 	body, err := soap.MarshalFault(cwmpID, ns, code, message)
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	id := ""
 	if s != nil {
 		s.armCPETimer()
-		id = s.id
-	}
-	if id != "" {
-		h.setCookie(w, id)
 	}
 	w.Header().Set("Content-Type", contentType)
 	w.WriteHeader(http.StatusOK)
@@ -629,11 +678,14 @@ func (h *Handler[A]) fault(w http.ResponseWriter, s *Session[A], cwmpID, ns stri
 
 // closeSession ends the CPE's side with an empty 204.
 func (h *Handler[A]) closeSession(w http.ResponseWriter) {
+	// Expires as well as Max-Age: a CPE cookie parser that knows only
+	// one of them still drops the cookie.
 	http.SetCookie(w, &http.Cookie{
-		Name:   CookieName,
-		Value:  "",
-		Path:   h.cfg.CookiePath,
-		MaxAge: -1,
+		Name:    CookieName,
+		Value:   "",
+		Path:    h.cfg.CookiePath,
+		MaxAge:  -1,
+		Expires: time.Unix(1, 0),
 	})
 	w.Header().Set("Connection", "close")
 	w.WriteHeader(http.StatusNoContent)

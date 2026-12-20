@@ -270,7 +270,7 @@ func TestWaitReturnsWhenTheContextEnds(t *testing.T) {
 func TestAnswerTimeoutLetsASlowCPEAnswer(t *testing.T) {
 	ev := &events{}
 	q := New(Config{Emit: ev.emit})
-	h, err := cwmp.New(cwmp.Config[struct{}]{Driver: Driver[struct{}]{Queue: q}, CPETimeout: 100 * time.Millisecond, HoldTimeout: 5 * time.Second})
+	h, err := cwmp.New(cwmp.Config[struct{}]{Driver: Driver[struct{}]{Queue: q}, SessionTTL: 100 * time.Millisecond, HoldTimeout: 5 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}

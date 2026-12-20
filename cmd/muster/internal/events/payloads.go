@@ -46,8 +46,13 @@ func parametersOf(ps []inform.ParameterValue) []parameter {
 }
 
 // CWMP publishes one engine event. An Inform publishes two:
-// session.started and inform.
+// session.started and inform. s is nil for a CPE's RPC that arrived
+// outside a session.
 func CWMP[A any](b *Bus, s *cwmp.Session[A], e cwmp.Event) {
+	sessionID, subject := "", ""
+	if s != nil {
+		sessionID, subject = s.ID(), s.Device().ID()
+	}
 	switch ev := e.(type) {
 	case cwmp.SessionStarted:
 		in := s.Inform()
@@ -66,20 +71,20 @@ func CWMP[A any](b *Bus, s *cwmp.Session[A], e cwmp.Event) {
 		})
 	case cwmp.TransferCompleted:
 		data := map[string]any{
-			"session_id": s.ID(), "command_key": ev.CommandKey, "autonomous": ev.Autonomous,
+			"session_id": sessionID, "command_key": ev.CommandKey, "autonomous": ev.Autonomous,
 			"start_time": ev.StartTime, "complete_time": ev.CompleteTime,
 		}
 		if ev.FaultCode != 0 {
 			data["fault"] = map[string]any{"code": ev.FaultCode, "string": ev.FaultString}
 		}
-		b.Publish(ev.Type(), s.Device().ID(), data)
+		b.Publish(ev.Type(), subject, data)
 	case cwmp.DUStateChangeCompleted:
-		b.Publish(ev.Type(), s.Device().ID(), map[string]any{
-			"session_id": s.ID(), "command_key": ev.CommandKey, "autonomous": ev.Autonomous, "results": ev.Results,
+		b.Publish(ev.Type(), subject, map[string]any{
+			"session_id": sessionID, "command_key": ev.CommandKey, "autonomous": ev.Autonomous, "results": ev.Results,
 		})
 	case cwmp.DownloadRequested:
-		b.Publish(ev.Type(), s.Device().ID(), map[string]any{
-			"session_id": s.ID(), "file_type": ev.FileType, "file_type_args": ev.FileTypeArgs,
+		b.Publish(ev.Type(), subject, map[string]any{
+			"session_id": sessionID, "file_type": ev.FileType, "file_type_args": ev.FileTypeArgs,
 		})
 	case cwmp.SessionCompleted:
 		b.Publish(ev.Type(), s.Device().ID(), map[string]any{

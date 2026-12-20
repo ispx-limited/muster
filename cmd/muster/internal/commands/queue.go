@@ -164,7 +164,7 @@ type Options struct {
 	// ExpiresIn is how long the command may stay queued.
 	ExpiresIn time.Duration
 	// AnswerTimeout is how long the CPE has to answer each RPC. Zero is
-	// the engine's CPETimeout. A whole-tree read can take minutes.
+	// the engine's session TTL. A whole-tree read can take minutes.
 	AnswerTimeout time.Duration
 }
 

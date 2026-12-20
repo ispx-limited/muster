@@ -77,6 +77,15 @@ func (d Driver[A]) run(ctx context.Context, s *cwmp.Session[A], c *command) erro
 		case errors.As(err, &fault):
 			result.Status = "fault"
 			result.Fault = toFault(fault)
+		case errors.Is(err, cwmp.ErrNoAnswer):
+			// The session goes on, but this command cannot.
+			q.mu.Lock()
+			c.Results[i].Status = "unanswered"
+			q.finish(c, Aborted)
+			snap := c.snapshot()
+			q.mu.Unlock()
+			q.cfg.Emit(CommandAborted{Command: snap, Answered: i})
+			return nil
 		case err != nil:
 			q.mu.Lock()
 			c.Results[i].Status = "unanswered"

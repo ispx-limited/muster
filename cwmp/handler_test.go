@@ -266,7 +266,7 @@ func TestCPEThatNeverAnswers(t *testing.T) {
 		doErr <- err
 		return err
 	})
-	h, srv := serve(t, Config[struct{}]{Driver: driver, Sink: rec, CPETimeout: 50 * time.Millisecond})
+	h, srv := serve(t, Config[struct{}]{Driver: driver, Sink: rec, SessionTTL: 50 * time.Millisecond})
 	c := newCPE(t, srv.URL)
 	c.post(informBody("ABC123"))
 	c.post("")
@@ -493,8 +493,8 @@ func TestDefaultBodyLimitTakesALargeAnswer(t *testing.T) {
 	}
 }
 
-// A caller that waits longer for an answer than CPETimeout gets it, and
-// so does the session budget.
+// A caller that waits longer for an answer than the session TTL gets it,
+// and the session stays open for it.
 func TestSlowAnswerWithinTheCallersDeadline(t *testing.T) {
 	got := make(chan error, 1)
 	driver := DriverFunc[struct{}](func(ctx context.Context, s *Session[struct{}]) error {
@@ -504,12 +504,12 @@ func TestSlowAnswerWithinTheCallersDeadline(t *testing.T) {
 		got <- err
 		return err
 	})
-	_, srv := serve(t, Config[struct{}]{Driver: driver, CPETimeout: 100 * time.Millisecond, SessionTimeout: 200 * time.Millisecond})
+	_, srv := serve(t, Config[struct{}]{Driver: driver, SessionTTL: 100 * time.Millisecond})
 	c := newCPE(t, srv.URL)
 	c.post(informBody("ABC123"))
 	_, body := c.post("")
 	id, _ := cwmpID(t, body)
-	// Longer than both CPETimeout and SessionTimeout.
+	// Longer than the TTL.
 	time.Sleep(600 * time.Millisecond)
 	code, _ := c.post(envelope(id, `<cwmp:GetParameterValuesResponse><ParameterList></ParameterList></cwmp:GetParameterValuesResponse>`))
 	if code != http.StatusNoContent {

@@ -56,8 +56,7 @@ cwmp:
     bootstrap_reserve: 128     # of the 512, kept for 0 BOOTSTRAP
     idle_hold: 0s              # how long an idle session waits for a command
     hold_timeout: 30s          # how long a CPE's request is held for the driver
-    cpe_timeout: 30s           # how long the CPE has to send its next request
-    timeout: 5m                # a whole session
+    ttl: 5m                    # how long a session waits for the CPE's next request
     max_body_size: 4194304
   connection_request:
     timeout: 10s

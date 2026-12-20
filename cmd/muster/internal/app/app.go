@@ -134,7 +134,7 @@ type cwmpSink struct {
 
 func (k cwmpSink) Emit(s *cwmp.Session[string], e cwmp.Event) {
 	events.CWMP(k.bus, s, e)
-	if _, ok := e.(cwmp.SessionStarted); !ok {
+	if _, ok := e.(cwmp.SessionStarted); !ok || s == nil {
 		return
 	}
 	in := s.Inform()

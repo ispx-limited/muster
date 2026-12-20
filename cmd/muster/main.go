@@ -85,9 +85,8 @@ func run(cfg *config.Config, logger *slog.Logger) error {
 		MaxBodySize:          cfg.CWMP.Session.MaxBodySize,
 		MaxConcurrentInforms: cfg.CWMP.Session.MaxConcurrentInforms,
 		BootstrapReserve:     cfg.CWMP.Session.BootstrapReserve,
-		CPETimeout:           cfg.CWMP.Session.CPETimeout.Duration,
+		SessionTTL:           cfg.CWMP.Session.TTL.Duration,
 		HoldTimeout:          cfg.CWMP.Session.HoldTimeout.Duration,
-		SessionTimeout:       cfg.CWMP.Session.Timeout.Duration,
 		CookieSecure:         allTLS(cfg.CWMP.Listeners),
 	}
 	if ccfg.HoldTimeout == 0 {

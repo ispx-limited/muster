@@ -94,8 +94,7 @@ type Session struct {
 	MaxConcurrentInforms int      `yaml:"max_concurrent_informs"`
 	BootstrapReserve     int      `yaml:"bootstrap_reserve"`
 	IdleHold             Duration `yaml:"idle_hold"`
-	Timeout              Duration `yaml:"timeout"`
-	CPETimeout           Duration `yaml:"cpe_timeout"`
+	TTL                  Duration `yaml:"ttl"`
 	HoldTimeout          Duration `yaml:"hold_timeout"`
 	MaxBodySize          int64    `yaml:"max_body_size"`
 }
