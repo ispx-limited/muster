@@ -1,4 +1,6 @@
-package mqtt
+// Package mqtt_test runs muster's USP MQTT transport against a NATS
+// broker's MQTT listener, the broker Herder's stack runs.
+package mqtt_test
 
 import (
 	"context"
@@ -11,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	paho "github.com/eclipse/paho.mqtt.golang"
 	natsserver "github.com/nats-io/nats-server/v2/server"
 
+	"github.com/ispx-limited/muster/mqtt"
 	"github.com/ispx-limited/muster/usp"
 	"github.com/ispx-limited/muster/usp/codec"
 	uspmsg "github.com/ispx-limited/muster/usp/codec/usp"
@@ -103,29 +105,38 @@ func (e *events) has(t string) bool {
 	return false
 }
 
+type inbound struct {
+	topic   string
+	payload []byte
+}
+
 // agent is a USP agent's MQTT side, using the topics the CPE simulator
 // uses: it publishes to its slot under the controller topic with its
 // inbox as reply-to, and reads its inbox.
 type agent struct {
 	t      *testing.T
-	client paho.Client
-	inbox  chan paho.Message
+	client *mqtt.Client
+	inbox  chan inbound
 	id     string
 }
 
-func newAgent(t *testing.T, url, id string) *agent {
+// newAgent subscribes to filter, its inbox.
+func newAgent(t *testing.T, url, id, filter string) *agent {
 	t.Helper()
-	a := &agent{t: t, id: id, inbox: make(chan paho.Message, 8)}
-	opts := paho.NewClientOptions().AddBroker(strings.Replace(url, "mqtt://", "tcp://", 1)).
-		SetClientID("agent-" + strings.NewReplacer(":", "", "-", "").Replace(id)).SetProtocolVersion(4)
-	a.client = paho.NewClient(opts)
-	if tok := a.client.Connect(); !tok.WaitTimeout(5*time.Second) || tok.Error() != nil {
-		t.Fatalf("agent connect: %v", tok.Error())
+	a := &agent{t: t, id: id, inbox: make(chan inbound, 8)}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c, err := mqtt.Dial(ctx, mqtt.Options{URL: url,
+		ClientID:      "agent-" + strings.NewReplacer(":", "", "-", "").Replace(id),
+		Subscriptions: []mqtt.Subscription{{Filter: filter, QoS: 1}},
+		OnMessage: func(topic string, payload []byte) {
+			a.inbox <- inbound{topic, append([]byte(nil), payload...)}
+		}})
+	if err != nil {
+		t.Fatalf("agent connect: %v", err)
 	}
-	if tok := a.client.Subscribe("usp/v1/agent/"+id+"/#", 1, func(_ paho.Client, m paho.Message) { a.inbox <- m }); !tok.WaitTimeout(5*time.Second) || tok.Error() != nil {
-		t.Fatalf("agent subscribe: %v", tok.Error())
-	}
-	t.Cleanup(func() { a.client.Disconnect(100) })
+	a.client = c
+	t.Cleanup(func() { _ = c.Close() })
 	return a
 }
 
@@ -140,11 +151,9 @@ func (a *agent) send(rec []byte, claimedSlot string) {
 // safe off the test's goroutine.
 func (a *agent) publish(rec []byte, claimedSlot string) error {
 	topic := "usp/v1/controller/" + claimedSlot + "/reply-to=" + strings.ReplaceAll("usp/v1/agent/"+a.id, "/", "%2F")
-	tok := a.client.Publish(topic, 1, false, rec)
-	if !tok.WaitTimeout(5 * time.Second) {
-		return errors.New("agent publish: no PUBACK in 5s")
-	}
-	if err := tok.Error(); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := a.client.Publish(ctx, topic, 1, rec); err != nil {
 		return fmt.Errorf("agent publish: %w", err)
 	}
 	return nil
@@ -171,26 +180,36 @@ func (a *agent) read() (string, *uspmsg.Msg) {
 func (a *agent) receive() (string, *uspmsg.Msg, error) {
 	select {
 	case m := <-a.inbox:
-		_, msg, err := codec.Decode(m.Payload())
-		return m.Topic(), msg, err
+		_, msg, err := codec.Decode(m.payload)
+		return m.topic, msg, err
 	case <-time.After(5 * time.Second):
 		return "", nil, errors.New("agent received nothing")
 	}
 }
 
 func setup(t *testing.T) (*usp.Controller[string], *events, *agent) {
+	c, ev, _, a := start(t, true, "usp/v1/agent/"+agentID+"/#")
+	return c, ev, a
+}
+
+func start(t *testing.T, replyTo bool, agentFilter string) (*usp.Controller[string], *events, *usp.MQTT[string], *agent) {
 	url := broker(t)
 	ev := &events{}
 	c, err := usp.New(usp.Config[string]{EndpointID: controllerID, Sink: ev})
 	if err != nil {
 		t.Fatal(err)
 	}
-	tr, err := Start(Config{URL: url, ClientID: "muster-test", ControllerTopic: "usp/v1/controller", AgentTopic: "usp/v1/agent/{endpoint_id}"}, c, slog.New(slog.DiscardHandler))
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	tr, err := c.ServeMQTT(ctx, usp.MQTTConfig{
+		Client:          mqtt.Options{URL: url, ClientID: "muster-test", Logger: slog.New(slog.DiscardHandler)},
+		ControllerTopic: "usp/v1/controller", AgentTopic: "usp/v1/agent/{endpoint_id}", ReplyTo: replyTo,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(tr.Close)
-	return c, ev, newAgent(t, url, agentID)
+	return c, ev, tr, newAgent(t, url, agentID, agentFilter)
 }
 
 func notify(id string) *uspmsg.Msg {
@@ -292,21 +311,36 @@ func TestDisconnectRecordEndsTheLink(t *testing.T) {
 	}
 }
 
-func TestParse(t *testing.T) {
-	tr := &Transport[string]{cfg: Config{ControllerTopic: "usp/v1/controller/"}}
-	cases := []struct {
-		topic, eid, reply string
-		ok                bool
-	}{
-		{"usp/v1/controller/os::00259E-A", "os::00259E-A", "", true},
-		{"usp/v1/controller/os::00259E-A/reply-to=usp%2Fv1%2Fagent%2Fos::00259E-A", "os::00259E-A", "usp/v1/agent/os::00259E-A", true},
-		{"usp/v1/controller/not-an-endpoint", "", "", false},
-		{"other/os::00259E-A", "", "", false},
+// An agent that subscribes to its own topic exactly, as the agents
+// Herder manages do, is reached before it has sent anything and is
+// sent on that topic with no reply-to appended.
+func TestReachAnAgentOnItsExactTopic(t *testing.T) {
+	c, _, tr, a := start(t, false, "usp/v1/agent/"+agentID)
+	if _, err := tr.Reach(agentID); err != nil {
+		t.Fatal(err)
 	}
-	for _, tc := range cases {
-		eid, reply, ok := tr.parse(tc.topic)
-		if eid != tc.eid || reply != tc.reply || ok != tc.ok {
-			t.Errorf("%s: %q %q %v", tc.topic, eid, reply, ok)
+	answered := make(chan error, 1)
+	go func() {
+		topic, req, err := a.receive()
+		if err == nil && topic != "usp/v1/agent/"+agentID {
+			err = fmt.Errorf("sent on %q", topic)
 		}
+		if err != nil {
+			answered <- err
+			return
+		}
+		answered <- a.publish(a.msg(&uspmsg.Msg{
+			Header: &uspmsg.Header{MsgId: req.GetHeader().GetMsgId(), MsgType: uspmsg.Header_GET_RESP},
+			Body:   &uspmsg.Body{MsgBody: &uspmsg.Body_Response{Response: &uspmsg.Response{RespType: &uspmsg.Response_GetResp{GetResp: &uspmsg.GetResp{}}}}},
+		}, agentID), agentID)
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err := c.Request(ctx, agentID, &uspmsg.Request{ReqType: &uspmsg.Request_Get{Get: &uspmsg.Get{ParamPaths: []string{"Device.DeviceInfo."}}}})
+	if aerr := <-answered; aerr != nil {
+		t.Fatal(aerr)
+	}
+	if err != nil {
+		t.Fatalf("Request: %v", err)
 	}
 }

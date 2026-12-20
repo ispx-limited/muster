@@ -9,6 +9,8 @@ package config
 
 import (
 	"bytes"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -140,6 +142,28 @@ type MQTT struct {
 	CAFile          string `yaml:"ca_file"`
 	ControllerTopic string `yaml:"controller_topic"`
 	AgentTopic      string `yaml:"agent_topic"`
+	// ReplyTo appends the reply-to convention to the topic an agent is
+	// sent on. Default true; off for agents that subscribe to their own
+	// topic exactly.
+	ReplyTo *bool `yaml:"reply_to"`
+}
+
+// TLSConfig is the broker's TLS: the system's roots, or CAFile's.
+func (m MQTT) TLSConfig() (*tls.Config, error) {
+	tc := &tls.Config{MinVersion: tls.VersionTLS12}
+	if m.CAFile == "" {
+		return tc, nil
+	}
+	pem, err := os.ReadFile(m.CAFile)
+	if err != nil {
+		return nil, err
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(pem) {
+		return nil, fmt.Errorf("ca_file %s holds no certificate", m.CAFile)
+	}
+	tc.RootCAs = pool
+	return tc, nil
 }
 
 // BulkData is the HTTP collector for TR-157 bulk data reports.
@@ -283,6 +307,10 @@ func (c *Config) defaults() {
 		m := &c.USP.MQTT[i]
 		if m.ControllerTopic == "" {
 			m.ControllerTopic = "usp/v1/controller"
+		}
+		if m.ReplyTo == nil {
+			on := true
+			m.ReplyTo = &on
 		}
 		if m.AgentTopic == "" {
 			m.AgentTopic = "usp/v1/agent/{endpoint_id}"

@@ -25,10 +25,10 @@ import (
 	"github.com/ispx-limited/muster/cmd/muster/internal/events"
 	"github.com/ispx-limited/muster/cmd/muster/internal/listen"
 	"github.com/ispx-limited/muster/cmd/muster/internal/metrics"
-	"github.com/ispx-limited/muster/cmd/muster/internal/mqtt"
 	"github.com/ispx-limited/muster/cmd/muster/internal/store"
 	"github.com/ispx-limited/muster/cwmp"
 	"github.com/ispx-limited/muster/cwmp/auth"
+	"github.com/ispx-limited/muster/mqtt"
 	"github.com/ispx-limited/muster/usp"
 )
 
@@ -180,10 +180,15 @@ func run(cfg *config.Config, logger *slog.Logger) error {
 	}
 
 	for _, m := range cfg.USP.MQTT {
-		t, err := mqtt.Start(mqtt.Config{
-			URL: m.URL, ClientID: m.ClientID, Username: m.Username, Password: m.Password, CAFile: m.CAFile,
-			ControllerTopic: m.ControllerTopic, AgentTopic: m.AgentTopic,
-		}, a.USP, logger)
+		tc, err := m.TLSConfig()
+		if err != nil {
+			return fmt.Errorf("usp mqtt %s: %w", m.URL, err)
+		}
+		t, err := a.USP.ServeMQTT(context.Background(), usp.MQTTConfig{
+			Client: mqtt.Options{URL: m.URL, ClientID: m.ClientID, Username: m.Username, Password: m.Password,
+				TLS: tc, Logger: logger},
+			ControllerTopic: m.ControllerTopic, AgentTopic: m.AgentTopic, ReplyTo: *m.ReplyTo,
+		})
 		if err != nil {
 			return fmt.Errorf("usp mqtt %s: %w", m.URL, err)
 		}
