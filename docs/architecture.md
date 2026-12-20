@@ -87,13 +87,13 @@ current ones on another without weakening either.
 
 | Listener | Speaks | Notes |
 | --- | --- | --- |
-| CWMP | HTTP or HTTPS | TLS is optional per listener, with its own minimum version and cipher list. Client certificates can be required. |
+| CWMP | HTTP or HTTPS | TLS is optional per listener, with its own minimum version. Client certificates can be required. |
 | USP WebSocket | WS or WSS | The agent connects to muster. |
-| USP MQTT | MQTT client | muster connects to the operator's broker, as a USP Controller does. |
+| USP MQTT | MQTT client | muster connects to the operator's broker, as a USP Controller does. Not in the binary yet. |
 
 A listener that sits behind a proxy names the proxies it trusts. Only
-then is a forwarded client address or a forwarded client certificate
-believed. See [configuration](configuration.md).
+then is a forwarded client address believed, from `X-Forwarded-For` or
+the PROXY protocol. See [configuration](configuration.md).
 
 ### Inform admission
 
@@ -107,10 +107,11 @@ Nothing sits ahead of this gate except reading the request body.
 
 ### Authentication
 
-CWMP devices authenticate with HTTP Basic or Digest, or with a client
-certificate. USP agents authenticate with a client certificate, or with
-a credential on the WebSocket upgrade. Credentials come from the
-credential store. A device that fails is refused and an
+CWMP devices authenticate with HTTP Digest or Basic. A listener can
+also require a TLS client certificate, which admits the connection but
+not the device. USP agents authenticate on the WebSocket upgrade with a
+password, a client certificate fingerprint, or both. Credentials come
+from the credential store. A device that fails is refused and an
 `auth.failed` event is emitted.
 
 ### CWMP session engine

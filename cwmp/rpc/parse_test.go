@@ -1,6 +1,7 @@
 package rpc
 
 import (
+	"github.com/ispx-limited/muster/cwmp/soap"
 	"testing"
 )
 
@@ -222,5 +223,20 @@ func TestParseFactoryResetResponse(t *testing.T) {
 	_, err := ParseFactoryResetResponse([]byte(``))
 	if err != nil {
 		t.Fatalf("error = %v", err)
+	}
+}
+
+// Most CPEs declare xsi and xsd on the envelope, not on each value.
+func TestTypesDeclaredOnTheEnvelope(t *testing.T) {
+	env, err := soap.Parse([]byte(`<?xml version="1.0"?><soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:cwmp="urn:dslforum-org:cwmp-1-0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema"><soap:Header><cwmp:ID soap:mustUnderstand="1">1</cwmp:ID></soap:Header><soap:Body><cwmp:GetParameterValuesResponse><ParameterList><ParameterValueStruct><Name>A.B</Name><Value xsi:type="xsd:unsignedInt">300</Value></ParameterValueStruct></ParameterList></cwmp:GetParameterValuesResponse></soap:Body></soap:Envelope>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := ParseGetParameterValuesResponse(env.Body.InnerXML)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := resp.Parameters[0].Type; got != "xsd:unsignedInt" {
+		t.Errorf("type = %q, want xsd:unsignedInt", got)
 	}
 }

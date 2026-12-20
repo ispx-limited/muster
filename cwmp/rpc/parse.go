@@ -22,7 +22,10 @@ type xmlParamValueStructIn struct {
 }
 
 type xmlValueIn struct {
-	Type    string `xml:"http://www.w3.org/2001/XMLSchema-instance type,attr"`
+	// Matched by its local name: the parser is handed the method
+	// element's content, cut from the envelope, and a CPE declares the
+	// xsi prefix on the envelope, so the prefix cannot be resolved here.
+	Type    string `xml:"type,attr"`
 	Content string `xml:",chardata"`
 }
 

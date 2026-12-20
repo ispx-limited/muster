@@ -23,6 +23,9 @@ concurrency:
 jobs:
   release:
     runs-on: ubuntu-latest
+    outputs:
+      created: ${{ steps.rp.outputs.release_created }}
+      tag: ${{ steps.rp.outputs.tag_name }}
     steps:
       - name: Mint release token
         id: app
@@ -37,6 +40,19 @@ jobs:
         run: echo "::warning::RELEASE_APP_ID is not set. A tag created with the default token does not start the workflows that publish the release."
 
       - name: Release Please
+        id: rp
         uses: googleapis/release-please-action@v5
         with:
           token: ${{ steps.app.outputs.token || github.token }}
+
+  # Called from here and not from the tag: a tag made with the default
+  # token starts no workflow, and this job runs in the release's own.
+  publish:
+    needs: release
+    if: needs.release.outputs.created == 'true'
+    permissions:
+      contents: write
+      packages: write
+    uses: ./.github/workflows/publish.yml
+    with:
+      tag: ${{ needs.release.outputs.tag }}

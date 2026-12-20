@@ -36,6 +36,9 @@ type Config struct {
 
 	// USP: EndpointID is required. Sink is set here.
 	USP usp.Config[string]
+
+	// MaxWait caps how long an API call waits for a device.
+	MaxWait time.Duration
 }
 
 // App is the assembled binary.
@@ -96,6 +99,7 @@ func New(cfg Config) (*App, error) {
 		USP:       controller,
 		Bus:       bus,
 		Logger:    cfg.Logger,
+		MaxWait:   cfg.MaxWait,
 	})
 	return a, nil
 }

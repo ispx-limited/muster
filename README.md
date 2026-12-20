@@ -7,27 +7,61 @@ muster holds what the protocols need to talk to a device and nothing
 else. It has no jobs, no provisioning scripts, no retries and no desired
 state. Those belong to whatever drives it.
 
+## Run it
+
+Write a config file (see [configuration](docs/configuration.md)). In a
+container, set `api.address: ":8080"`: the default, localhost, would be
+the container's own. Then:
+
+```sh
+export MUSTER_API_TOKEN_OPERATOR="$(openssl rand -hex 24)"
+docker run -e MUSTER_API_TOKEN_OPERATOR \
+  -v "$PWD/muster.yaml:/etc/muster/muster.yaml:ro" \
+  -p 7547:7547 -p 127.0.0.1:8080:8080 \
+  ghcr.io/ispx-limited/muster:VERSION
+```
+
+A device that has informed can then be sent RPCs:
+
+```sh
+curl -H "Authorization: Bearer $MUSTER_API_TOKEN_OPERATOR" \
+  -X POST http://127.0.0.1:8080/v1/cwmp/devices/00259E-Router-ABC123/commands \
+  -d '{"rpcs":[{"method":"GetParameterValues","params":{"parameter_names":["Device.DeviceInfo."]}}],
+       "connection_request":true,"wait":"30s"}'
+```
+
+The API is in [`api/openapi.yaml`](api/openapi.yaml) and the events it
+streams are in [events](docs/events.md).
+
 ## Status
 
-Nothing runs yet. The design:
+Before 1.0, so the API and the events can still change.
 
-- [Architecture](docs/architecture.md): the components and what each holds
-- [API contract](api/openapi.yaml): the HTTP API, as OpenAPI
-- [Events](docs/events.md): the envelope and every event type
-- [Configuration](docs/configuration.md): listeners, TLS and outputs
+- **CWMP:** sessions, every RPC in TR-069, the CPE's own RPCs, Digest and
+  Basic, connection requests over HTTP.
+- **USP:** the WebSocket MTP. MQTT is not in the binary yet; a program
+  using the library can carry USP over any transport.
+- **Not supported:** XMPP and STUN connection requests, USP over STOMP,
+  USP end-to-end session contexts, the HTTP bulk data collector, Kafka
+  and RabbitMQ outputs.
 
-The packages ported so far, the wire layer:
+## As a library
+
+The protocol packages are a Go library with no dependency on the binary:
 
 | Package | What it does |
 | --- | --- |
-| `cwmp/soap` | CWMP SOAP envelopes and faults |
-| `cwmp/inform` | Parses an Inform and writes the InformResponse |
 | `cwmp` | The session engine: admits and answers the Inform, acknowledges what the CPE sends, and lets a driver send RPCs |
 | `cwmp/auth` | Authenticates a CPE with HTTP Digest or Basic, with failure budgets per device and per address |
 | `cwmp/rpc` | Writes each ACS to CPE RPC and reads its response, and answers the RPCs a CPE sends on its own |
-| `usp` | The USP controller: agents connect over WebSocket, requests go out and are matched to their responses, notifications are reported |
+| `cwmp/inform` | Parses an Inform and writes the InformResponse |
+| `cwmp/soap` | CWMP SOAP envelopes and faults |
+| `usp` | The USP controller: agents connect over WebSocket or a transport the program runs, requests go out and are matched to their responses, notifications are reported |
 | `usp/codec` | Encodes and decodes USP Records and Messages |
 | `usp/endpoint` | Validates a USP Endpoint ID |
+
+[Architecture](docs/architecture.md) describes how they fit together and
+the contract a program implements to drive a CWMP session.
 
 ## Build and test
 

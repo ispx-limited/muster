@@ -36,3 +36,21 @@ jobs:
         with:
           node-version: 22
       - run: npx -y @redocly/cli@2.97.0 lint api/openapi.yaml
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t muster:ci .
+      - name: The image starts and checks a config
+        run: |
+          cat > muster.yaml <<'YAML'
+          cwmp:
+            listeners:
+              - address: ":7547"
+          api:
+            tokens:
+              - name: ci
+                scopes: [read]
+          YAML
+          docker run --rm -e MUSTER_API_TOKEN_CI=ci-token-0123456789 -v "$PWD/muster.yaml:/etc/muster/muster.yaml:ro" muster:ci -check -config /etc/muster/muster.yaml

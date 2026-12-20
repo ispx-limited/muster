@@ -1,11 +1,18 @@
 # Configuration
 
-The binary reads one YAML file. This page shows its shape. Every value
-can also be set from the environment as `MUSTER_` followed by the path
-in upper case with underscores, which is how secrets are supplied.
+The binary reads one YAML file, `/etc/muster/muster.yaml` unless
+`-config` names another. `muster -check -config FILE` reads it, reports
+what is wrong with it and exits.
+
+A `${NAME}` anywhere in the file is replaced by the environment variable
+`NAME` before the file is read, and a variable that is not set stops the
+start. That is how secrets reach the file. API token values are never in
+the file at all: see [API tokens](#api-tokens).
 
 ```yaml
 instance: acs-1
+log:
+  level: info                  # debug, info, warn, error
 
 cwmp:
   listeners:
@@ -27,8 +34,8 @@ cwmp:
         key_file: /etc/muster/tls/acs.key
         min_version: "1.0"
 
-    # End to end: a proxy passes TCP through and muster checks the
-    # device's certificate.
+    # End to end: a proxy passes TCP through with the PROXY protocol and
+    # muster checks the device's certificate.
     - address: ":7550"
       proxy_protocol: true
       trusted_proxies: ["10.0.0.0/8"]
@@ -36,17 +43,27 @@ cwmp:
         cert_file: /etc/muster/tls/acs.crt
         key_file: /etc/muster/tls/acs.key
         client_ca_file: /etc/muster/tls/devices-ca.crt
-        client_auth: require
+        client_auth: require   # none, request, require
 
   auth:
-    methods: [digest]          # basic, digest, certificate
+    methods: [digest]          # digest, basic; empty admits every CPE
+    realm: muster
+    algorithm: MD5             # MD5 or SHA-256
+    nonce_key: "${MUSTER_NONCE_KEY}"
+    failures_per_minute: 10
   session:
     max_concurrent_informs: 512
-    bootstrap_reserve: 64
-    idle_hold: 2s              # how long an idle session waits for a command
-    timeout: 60s
+    bootstrap_reserve: 128     # of the 512, kept for 0 BOOTSTRAP
+    idle_hold: 0s              # how long an idle session waits for a command
+    hold_timeout: 30s          # how long a CPE's request is held for the driver
+    cpe_timeout: 30s           # how long the CPE has to send its next request
+    timeout: 5m                # a whole session
+    max_body_size: 262144
   connection_request:
     timeout: 10s
+  commands:
+    max_queued: 16             # per device
+    retain: 10m                # how long a finished command can be read
 
 usp:
   controller_endpoint_id: "oui:00D09E:muster-1"
@@ -57,22 +74,22 @@ usp:
         tls:
           cert_file: /etc/muster/tls/acs.crt
           key_file: /etc/muster/tls/acs.key
-  mqtt:
-    - url: "mqtts://broker.example.net:8883"
-      client_id: muster-1
-      controller_topic: usp/v1/controller
-      agent_topic: "usp/v1/agent/{endpoint_id}"
 
 api:
   address: "127.0.0.1:8080"
+  max_wait: 60s
   tokens:
     - name: provisioning
       scopes: [read, command]
     - name: operator
       scopes: [read, command, admin]
 
+metrics:
+  address: "127.0.0.1:9090"    # omit to serve no metrics
+
 store:
   path: /var/lib/muster/muster.db   # omit to keep everything in memory
+  key: "${MUSTER_STORE_KEY}"
 
 outputs:
   - type: nats
@@ -86,10 +103,15 @@ outputs:
     buffer: 1000
 ```
 
+Only one listener of any kind and one API token are required. The
+values shown under `cwmp.auth`, `cwmp.session`, `cwmp.connection_request`
+and `cwmp.commands`, and the API's `address` and `max_wait`, are the
+defaults.
+
 ## Listeners and TLS
 
 A listener is plain unless it has a `tls` block. The three common
-arrangements are all a matter of which fields are set:
+arrangements are a matter of which fields are set:
 
 | Arrangement | `tls` | `trusted_proxies` | `proxy_protocol` |
 | --- | --- | --- | --- |
@@ -97,20 +119,64 @@ arrangements are all a matter of which fields are set:
 | muster terminates TLS | present | absent | off |
 | A proxy passes TCP through | present | the proxy's addresses | on |
 
-A forwarded client address or client certificate is believed only when
-the connection comes from a trusted proxy. From anywhere else the header
-is ignored and the connection's own address is used.
+Each listener works out the client's address with its own trusted
+proxies:
 
-Certificates are re-read when the files change. No restart is needed.
+- **With `trusted_proxies` and no PROXY protocol,** `X-Forwarded-For`
+  is believed from a trusted proxy, as far back as the proxies it lists
+  are trusted. From anyone else the header is dropped.
+- **With `proxy_protocol`,** only the trusted proxies may connect, each
+  connection must open with a PROXY header (version 1 or 2), and the
+  address in it is the client's. Any `X-Forwarded-For` is dropped, since
+  only the client could have written it.
 
-`min_version` is per listener so that a weak setting for old devices
-applies only to the port those devices use.
+Either way, what the rest of muster sees is the client's address, which
+is what failure budgets and events use.
+
+`min_version` is per listener, so a weak setting for old devices applies
+only to the port those devices use. A listener whose minimum is below
+1.2 also offers the RSA key exchange suites those devices need, which
+Go leaves out of its defaults.
+
+Certificates are read again when their files change, checked at most
+every ten seconds, so a renewal needs no restart.
+
+`client_auth: require` refuses a TLS handshake without a certificate
+from `client_ca_file`. For CWMP the certificate admits the connection
+only: the CPE still authenticates with its credential. For USP an
+agent's credential can name the certificate's fingerprint.
+
+## Authentication
+
+**CWMP.** `methods` lists the schemes offered, Digest first. Each device
+presents the user name and password its credential holds, set with `PUT
+/v1/cwmp/devices/{id}/credential`. Instances behind one load balancer
+need the same `nonce_key`, so a challenge from one can be answered to
+another. An empty `methods` admits every CPE, and the binary says so when
+it starts.
+
+**USP.** An agent is admitted by its credential: a password presented
+with HTTP Basic (the user name is ignored, since an Endpoint ID contains
+colons), a SHA-256 certificate fingerprint matched against its TLS client
+certificate, or both. `usp.auth.disabled: true` admits every agent and is
+only for a closed network.
+
+## Store
+
+Without a `path` everything is kept in memory and lost on restart. With
+one, `key` seals credentials with AES-256-GCM: 32 bytes in hex or
+base64, such as the output of `openssl rand -hex 32`. A file store
+without a key holds no credentials, so authenticated devices cannot be
+admitted.
+
+Commands are always in memory: they wait minutes, not days.
 
 ## API tokens
 
-Token values are not in the file. Each is read from the environment as
-`MUSTER_API_TOKEN_` and the token's name in upper case. A token with no
-value set is rejected at start.
+Token values are read from the environment as `MUSTER_API_TOKEN_` and
+the token's name in upper case, with `-` as `_`, so `provisioning` is
+`MUSTER_API_TOKEN_PROVISIONING`. Each must be at least 16 characters. A
+token without its variable stops the start.
 
 | Scope | Allows |
 | --- | --- |
@@ -119,13 +185,18 @@ value set is rejected at start.
 | `admin` | Set credentials and forget devices |
 
 The API listens on localhost unless told otherwise, and refuses every
-call without a token.
+call but the health check without a token.
+
+## Metrics
+
+With `metrics.address` set, `/metrics` there serves Prometheus counters:
+Informs admitted and shed, sessions by outcome, open sessions, connected
+agents, and per output the events sent, failed and dropped. It has no
+authentication, so keep it on a private address.
 
 ## Outputs
 
 An output has a `type`, its own connection settings, an optional list of
-event `types` to take, and a `buffer`. Outputs are independent: a slow
-one does not hold back another.
-
-The first version has `nats` and `webhook`. The API's event stream
-needs no output.
+event `types` to take (a trailing `*` matches a prefix), and a `buffer`.
+Outputs are independent: a slow one does not hold back another. See
+[events](events.md) for what each sends.

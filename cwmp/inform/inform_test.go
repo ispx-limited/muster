@@ -211,3 +211,18 @@ func TestMarshalInformResponse_EchoNamespace(t *testing.T) {
 		})
 	}
 }
+
+func TestInformTypesDeclaredOnTheEnvelope(t *testing.T) {
+	env, err := soap.Parse([]byte(`<?xml version="1.0"?><soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:cwmp="urn:dslforum-org:cwmp-1-0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema"><soap:Header><cwmp:ID soap:mustUnderstand="1">1</cwmp:ID></soap:Header><soap:Body><cwmp:Inform><DeviceId><Manufacturer>M</Manufacturer><OUI>00259E</OUI><ProductClass>P</ProductClass><SerialNumber>S</SerialNumber></DeviceId><Event><EventStruct><EventCode>2 PERIODIC</EventCode><CommandKey></CommandKey></EventStruct></Event><MaxEnvelopes>1</MaxEnvelopes><CurrentTime>2026-12-19T12:00:00Z</CurrentTime><RetryCount>0</RetryCount><ParameterList><ParameterValueStruct><Name>A.B</Name><Value xsi:type="xsd:boolean">1</Value></ParameterValueStruct></ParameterList></cwmp:Inform></soap:Body></soap:Envelope>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := ParseInform(env.Body.InnerXML)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := req.ParameterList[0]
+	if p.TypeNamespace != soap.NSXMLSchema || p.TypeLocal != "boolean" {
+		t.Errorf("type = %q %q", p.TypeNamespace, p.TypeLocal)
+	}
+}

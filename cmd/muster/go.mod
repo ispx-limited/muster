@@ -7,7 +7,9 @@ require (
 	github.com/ispx-limited/muster v0.0.0
 	github.com/nats-io/nats-server/v2 v2.12.3
 	github.com/nats-io/nats.go v1.56.0
+	github.com/pires/go-proxyproto v0.8.1
 	google.golang.org/protobuf v1.36.11
+	gopkg.in/yaml.v3 v3.0.1
 	modernc.org/sqlite v1.64.0
 )
 
