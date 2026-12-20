@@ -13,7 +13,6 @@ import (
 
 // These assert what Herder sends, byte for byte where a CPE reads it,
 // so that Herder running on this package changes nothing a CPE sees.
-// See context/parity-with-herder.md.
 
 func nopDriver() Driver[struct{}] {
 	return DriverFunc[struct{}](func(context.Context, *Session[struct{}]) error { return nil })

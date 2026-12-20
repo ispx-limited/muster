@@ -18,7 +18,7 @@ import (
 	"github.com/ispx-limited/muster/usp/codec/usp_record"
 )
 
-// What an agent sees, as Herder answers. See context/parity-with-herder.md.
+// What an agent sees, as Herder answers.
 
 type failingStore struct{}
 
