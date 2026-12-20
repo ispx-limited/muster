@@ -37,10 +37,18 @@ func broker(t *testing.T) string {
 	}
 	opts.MQTT.Host = "127.0.0.1"
 	opts.MQTT.Port = port
+	opts.NoLog = false
 	s, err := natsserver.NewServer(opts)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The broker's log goes to the test's, so a failure shows the
+	// broker's own reason: it closes an MQTT client whose QoS 1 publish
+	// JetStream will not store, and the client only sees the connection
+	// drop.
+	bl := &brokerLog{t: t}
+	s.SetLoggerV2(bl, false, false, false)
+	t.Cleanup(bl.stop)
 	go s.Start()
 	t.Cleanup(s.Shutdown)
 	if !s.ReadyForConnections(5 * time.Second) {
@@ -48,6 +56,30 @@ func broker(t *testing.T) string {
 	}
 	return fmt.Sprintf("mqtt://127.0.0.1:%d", port)
 }
+
+// brokerLog writes the broker's log to the test's until the test ends;
+// the broker's goroutines can outlive it.
+type brokerLog struct {
+	mu   sync.Mutex
+	t    *testing.T
+	done bool
+}
+
+func (l *brokerLog) logf(level, format string, v ...any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !l.done {
+		l.t.Logf("broker %s: "+format, append([]any{level}, v...)...)
+	}
+}
+
+func (l *brokerLog) stop()                           { l.mu.Lock(); l.done = true; l.mu.Unlock() }
+func (l *brokerLog) Noticef(format string, v ...any) { l.logf("notice", format, v...) }
+func (l *brokerLog) Warnf(format string, v ...any)   { l.logf("warn", format, v...) }
+func (l *brokerLog) Fatalf(format string, v ...any)  { l.logf("fatal", format, v...) }
+func (l *brokerLog) Errorf(format string, v ...any)  { l.logf("error", format, v...) }
+func (l *brokerLog) Debugf(format string, v ...any)  { l.logf("debug", format, v...) }
+func (l *brokerLog) Tracef(format string, v ...any)  { l.logf("trace", format, v...) }
 
 type events struct {
 	mu  sync.Mutex
@@ -99,10 +131,23 @@ func newAgent(t *testing.T, url, id string) *agent {
 
 func (a *agent) send(rec []byte, claimedSlot string) {
 	a.t.Helper()
-	topic := "usp/v1/controller/" + claimedSlot + "/reply-to=" + strings.ReplaceAll("usp/v1/agent/"+a.id, "/", "%2F")
-	if tok := a.client.Publish(topic, 1, false, rec); !tok.WaitTimeout(5*time.Second) || tok.Error() != nil {
-		a.t.Fatalf("agent publish: %v", tok.Error())
+	if err := a.publish(rec, claimedSlot); err != nil {
+		a.t.Fatal(err)
 	}
+}
+
+// publish returns once the broker has acknowledged the record. It is
+// safe off the test's goroutine.
+func (a *agent) publish(rec []byte, claimedSlot string) error {
+	topic := "usp/v1/controller/" + claimedSlot + "/reply-to=" + strings.ReplaceAll("usp/v1/agent/"+a.id, "/", "%2F")
+	tok := a.client.Publish(topic, 1, false, rec)
+	if !tok.WaitTimeout(5 * time.Second) {
+		return errors.New("agent publish: no PUBACK in 5s")
+	}
+	if err := tok.Error(); err != nil {
+		return fmt.Errorf("agent publish: %w", err)
+	}
+	return nil
 }
 
 func (a *agent) msg(m *uspmsg.Msg, from string) []byte {
@@ -115,16 +160,21 @@ func (a *agent) msg(m *uspmsg.Msg, from string) []byte {
 
 func (a *agent) read() (string, *uspmsg.Msg) {
 	a.t.Helper()
+	topic, msg, err := a.receive()
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	return topic, msg
+}
+
+// receive is read for use off the test's goroutine.
+func (a *agent) receive() (string, *uspmsg.Msg, error) {
 	select {
 	case m := <-a.inbox:
 		_, msg, err := codec.Decode(m.Payload())
-		if err != nil {
-			a.t.Fatal(err)
-		}
-		return m.Topic(), msg
+		return m.Topic(), msg, err
 	case <-time.After(5 * time.Second):
-		a.t.Fatal("agent received nothing")
-		return "", nil
+		return "", nil, errors.New("agent received nothing")
 	}
 }
 
@@ -169,14 +219,28 @@ func TestNotifyRequestAndResponse(t *testing.T) {
 		t.Fatalf("agent %+v, events %v", got, ev.all)
 	}
 
+	// The agent answers on its own goroutine. Its publish waits for the
+	// broker's PUBACK, which can come after muster has the answer and
+	// Request has returned, so the test waits for it before it ends and
+	// disconnects the agent.
+	answered := make(chan error, 1)
 	go func() {
-		_, req := a.read()
-		a.send(a.msg(&uspmsg.Msg{
+		_, req, err := a.receive()
+		if err != nil {
+			answered <- err
+			return
+		}
+		answered <- a.publish(a.msg(&uspmsg.Msg{
 			Header: &uspmsg.Header{MsgId: req.GetHeader().GetMsgId(), MsgType: uspmsg.Header_GET_RESP},
 			Body: &uspmsg.Body{MsgBody: &uspmsg.Body_Response{Response: &uspmsg.Response{RespType: &uspmsg.Response_GetResp{GetResp: &uspmsg.GetResp{
 				ReqPathResults: []*uspmsg.GetResp_RequestedPathResult{{RequestedPath: "Device.DeviceInfo.SoftwareVersion"}},
 			}}}}},
 		}, agentID), agentID)
+	}()
+	defer func() {
+		if err := <-answered; err != nil {
+			t.Error(err)
+		}
 	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

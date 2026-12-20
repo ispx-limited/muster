@@ -57,6 +57,11 @@ type Transport[A any] struct {
 
 	mu    sync.Mutex
 	links map[string]*agentLink[A]
+
+	// subscribed is closed once the first subscription is acknowledged.
+	subscribed chan struct{}
+	subOnce    sync.Once
+	subErr     chan error
 }
 
 type agentLink[A any] struct {
@@ -84,7 +89,8 @@ func Start[A any](cfg Config, c *usp.Controller[A], logger *slog.Logger) (*Trans
 	default:
 		return nil, fmt.Errorf("mqtt: url scheme %q is not mqtt, mqtts, ws or wss", u.Scheme)
 	}
-	t := &Transport[A]{cfg: cfg, c: c, logger: logger, links: make(map[string]*agentLink[A])}
+	t := &Transport[A]{cfg: cfg, c: c, logger: logger, links: make(map[string]*agentLink[A]),
+		subscribed: make(chan struct{}), subErr: make(chan error, 1)}
 
 	opts := paho.NewClientOptions().
 		AddBroker(scheme + "://" + broker).
@@ -128,7 +134,19 @@ func Start[A any](cfg Config, c *usp.Controller[A], logger *slog.Logger) (*Trans
 	if err := tok.Error(); err != nil {
 		return nil, fmt.Errorf("mqtt: connect: %w", err)
 	}
-	return t, nil
+	// Connected is not listening: the subscription is made on connect,
+	// on paho's goroutine. Until the broker acknowledges it, what an
+	// agent publishes reaches no one, so Start returns only after it.
+	select {
+	case <-t.subscribed:
+		return t, nil
+	case err := <-t.subErr:
+		t.client.Disconnect(250)
+		return nil, err
+	case <-time.After(15 * time.Second):
+		t.client.Disconnect(250)
+		return nil, errors.New("mqtt: subscribe timed out")
+	}
 }
 
 // Close disconnects from the broker.
@@ -141,11 +159,34 @@ func (t *Transport[A]) Close() {
 func (t *Transport[A]) subscribe(client paho.Client) {
 	filter := strings.TrimSuffix(t.cfg.ControllerTopic, "/") + "/+/#"
 	tok := client.Subscribe(filter, 1, t.receive)
-	if tok.WaitTimeout(15*time.Second) && tok.Error() == nil {
-		t.logger.Info("mqtt: subscribed", "filter", filter)
+	if !tok.WaitTimeout(15 * time.Second) {
+		t.subFailed(fmt.Errorf("mqtt: subscribe to %s timed out", filter))
 		return
 	}
-	t.logger.Error("mqtt: subscribe failed", "filter", filter, "err", tok.Error())
+	if err := tok.Error(); err != nil {
+		t.subFailed(fmt.Errorf("mqtt: subscribe to %s: %w", filter, err))
+		return
+	}
+	// A refused filter comes back as a SUBACK with the failure code,
+	// not as an error.
+	if st, ok := tok.(*paho.SubscribeToken); ok {
+		for _, code := range st.Result() {
+			if code == 0x80 {
+				t.subFailed(fmt.Errorf("mqtt: the broker refused the subscription to %s", filter))
+				return
+			}
+		}
+	}
+	t.logger.Info("mqtt: subscribed", "filter", filter)
+	t.subOnce.Do(func() { close(t.subscribed) })
+}
+
+func (t *Transport[A]) subFailed(err error) {
+	t.logger.Error("mqtt: subscribe failed", "err", err)
+	select {
+	case t.subErr <- err:
+	default:
+	}
 }
 
 func (t *Transport[A]) receive(_ paho.Client, m paho.Message) {
