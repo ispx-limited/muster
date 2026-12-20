@@ -35,7 +35,48 @@ const (
 	CPEFaultUploadFailure           = 9011
 	CPEFaultFileTransferAuthFailure = 9012
 	CPEFaultUnsupportedProtocol     = 9013
+	CPEFaultFileCorrupted           = 9018
+	CPEFaultFileAuthFailure         = 9019
 )
+
+// IsPermanentCPEFault reports whether a CPE fault code names a
+// deterministic rejection of the request itself: the same RPC sent to
+// the same CPE will be rejected the same way every time, so a retry only
+// burns the task's budget and delays the failure. These are the
+// parameter- and argument-shaped faults (9003, 9005, 9006, 9007, 9008).
+//
+// The transient CPE faults are deliberately excluded: request denied
+// (9001), internal error (9002) and resources exceeded (9004) describe
+// the CPE's state at that moment, not the request, and a later attempt
+// can succeed.
+func IsPermanentCPEFault(code int) bool {
+	switch code {
+	case CPEFaultInvalidArguments,
+		CPEFaultInvalidParameterName,
+		CPEFaultInvalidParameterType,
+		CPEFaultInvalidParameterValue,
+		CPEFaultNonWritableParameter:
+		return true
+	default:
+		return false
+	}
+}
+
+// IsPermanentTransferFault reports whether a TransferComplete fault says
+// the file itself is unusable to this CPE: corrupt (9018), failing the
+// CPE's authentication of it (9019), or offered over a protocol it does
+// not speak (9013). The task carries the same URL on every attempt, so a
+// retry downloads the same rejected file. A generic download failure
+// (9010) and the reachability faults stay retryable: a network that
+// failed once can work the next time.
+func IsPermanentTransferFault(code int) bool {
+	switch code {
+	case CPEFaultUnsupportedProtocol, CPEFaultFileCorrupted, CPEFaultFileAuthFailure:
+		return true
+	default:
+		return false
+	}
+}
 
 // FaultString returns a human-readable description for a CWMP fault code.
 func FaultString(code int) string {

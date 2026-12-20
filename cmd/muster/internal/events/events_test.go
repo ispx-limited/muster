@@ -165,7 +165,7 @@ func TestWebhookSignsAndRejectsNon2xx(t *testing.T) {
 		w.WriteHeader(code)
 	}))
 	defer srv.Close()
-	w := NewWebhook(srv.URL, "shh")
+	w, _ := NewWebhook(srv.URL, "shh", "127.0.0.0/8")
 	e := Encoded{ID: "1", Type: "t", JSON: []byte(`{"id":"1"}`)}
 	if err := w.Send(context.Background(), e); err != nil {
 		t.Fatal(err)
@@ -212,5 +212,16 @@ func TestNATSOutput(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("nothing received")
+	}
+}
+
+func TestWebhookToAnInternalAddressIsRefused(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("a webhook reached a loopback address")
+	}))
+	defer srv.Close()
+	w, _ := NewWebhook(srv.URL, "")
+	if err := w.Send(context.Background(), Encoded{JSON: []byte("{}")}); err == nil {
+		t.Error("delivered to loopback")
 	}
 }

@@ -260,6 +260,52 @@ func TestParseDigestChallenge(t *testing.T) {
 	})
 }
 
+// The challenge a Sagemcom gSOAP stack sends on every connection
+// request. Reducing the list to "auth" is what makes the response
+// computable and the header one the CPE will accept.
+func TestParseDigestChallenge_QOPList(t *testing.T) {
+	const sagemcom = `Digest algorithm=MD5, realm="Sagemcom TR-069", qop="auth,auth-int", nonce="6ab41642ca5735a723d5", opaque="b764d6b1"`
+	c, err := ParseDigestChallenge(sagemcom)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if c.QOP != "auth" {
+		t.Errorf("qop: got %q, want auth", c.QOP)
+	}
+
+	header := ComputeDigestAuth(c, "ECFC2F-FAST5598-N724341A2033340", "pw", "GET", "/hJbwnwrIQMTeeQrt")
+	if strings.Contains(header, "auth-int") {
+		t.Errorf("header must name a single qop: %s", header)
+	}
+	want := ComputeResponse("MD5", "ECFC2F-FAST5598-N724341A2033340", c.Realm, "pw",
+		"GET", "/hJbwnwrIQMTeeQrt", c.Nonce, "00000001", cnonceOf(t, header), "auth")
+	if !strings.Contains(header, `response="`+want+`"`) {
+		t.Error("response was not computed under the qop=auth formula")
+	}
+}
+
+func TestParseDigestChallenge_UnsupportedQOP(t *testing.T) {
+	_, err := ParseDigestChallenge(`Digest realm="r", nonce="n", qop="auth-int"`)
+	if err == nil {
+		t.Fatal("expected an error rather than a quietly wrong response")
+	}
+}
+
+// cnonceOf pulls the generated cnonce back out of the header so the
+// expected response can be computed against it.
+func cnonceOf(t *testing.T, header string) string {
+	t.Helper()
+	_, rest, ok := strings.Cut(header, `cnonce="`)
+	if !ok {
+		t.Fatalf("no cnonce in %s", header)
+	}
+	v, _, ok := strings.Cut(rest, `"`)
+	if !ok {
+		t.Fatalf("unterminated cnonce in %s", header)
+	}
+	return v
+}
+
 func TestComputeDigestAuth(t *testing.T) {
 	t.Run("with qop", func(t *testing.T) {
 		c := &DigestChallenge{
@@ -315,4 +361,44 @@ func TestComputeDigestAuth(t *testing.T) {
 			t.Error("should default to MD5")
 		}
 	})
+}
+
+// A CPE configured with no ACS username or password sends both fields
+// empty. The header still names the challenge it answers, so it parses;
+// what the empty fields can and cannot admit is decided by the callers.
+func TestParseAuthorizationEmptyCredentialFields(t *testing.T) {
+	params, err := ParseAuthorization(`Digest username="", realm="Herder", nonce="abc123", uri="/cwmp", response="", algorithm=MD5`)
+	if err != nil {
+		t.Fatalf("empty username and response must parse: %v", err)
+	}
+	if params.Username != "" || params.Response != "" || params.Nonce != "abc123" || params.URI != "/cwmp" {
+		t.Fatalf("parsed = %+v", params)
+	}
+}
+
+// A header with no nonce answers no challenge of ours. The error lists the
+// fields it did carry, marking empty ones, and counts fields it does not
+// know rather than echoing their names, so nothing a device chose reaches
+// the log.
+func TestParseAuthorizationNoNonceNamesTheFields(t *testing.T) {
+	_, err := ParseAuthorization(`Digest username="", realm="Herder", uri="/cwmp", response="00", vendor="x", other=y`)
+	if err == nil {
+		t.Fatal("expected an error for a header without a nonce")
+	}
+	want := `digest header carries no nonce (fields present: username(empty), realm, uri, response, 2 unrecognised)`
+	if err.Error() != want {
+		t.Fatalf("error = %q, want %q", err.Error(), want)
+	}
+}
+
+// An empty response proves no password, whatever the stored one is.
+func TestValidateDigestRejectsEmptyResponse(t *testing.T) {
+	params := &DigestParams{
+		Username: "", Realm: "Herder", Nonce: "abc123", URI: "/cwmp", Response: "", Algorithm: "MD5",
+	}
+	for _, password := range []string{"", "secret"} {
+		if ValidateDigest(params, password, "POST", "MD5") {
+			t.Fatalf("an empty response validated against password %q", password)
+		}
+	}
 }

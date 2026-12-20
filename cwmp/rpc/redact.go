@@ -24,11 +24,6 @@ func init() {
 	redactRegexps = compilePatterns(DefaultRedactPatterns)
 }
 
-// SetRedactPatterns replaces the redaction patterns used by RedactXML.
-func SetRedactPatterns(patterns []string) {
-	redactRegexps = compilePatterns(patterns)
-}
-
 func compilePatterns(patterns []string) []*regexp.Regexp {
 	regexps := make([]*regexp.Regexp, 0, len(patterns))
 	for _, p := range patterns {

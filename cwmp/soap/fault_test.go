@@ -184,3 +184,46 @@ func TestMarshalFault_UnrecognizedNamespaceFallsBack(t *testing.T) {
 		}
 	}
 }
+
+// The permanent/transient split decides whether a CPE-faulted task
+// retries. Parameter- and argument-shaped rejections are deterministic;
+// the state-of-the-CPE faults are not. This table is that contract.
+func TestIsPermanentCPEFault(t *testing.T) {
+	permanent := []int{
+		CPEFaultInvalidArguments,      // 9003
+		CPEFaultInvalidParameterName,  // 9005
+		CPEFaultInvalidParameterType,  // 9006
+		CPEFaultInvalidParameterValue, // 9007
+		CPEFaultNonWritableParameter,  // 9008
+	}
+	for _, code := range permanent {
+		if !IsPermanentCPEFault(code) {
+			t.Errorf("IsPermanentCPEFault(%d) = false, want true", code)
+		}
+	}
+	transient := []int{
+		CPEFaultRequestDenied,     // 9001
+		CPEFaultInternalError,     // 9002
+		CPEFaultResourcesExceeded, // 9004
+		CPEFaultDownloadFailure,   // 9010
+		0,                         // no fault / transport failure
+	}
+	for _, code := range transient {
+		if IsPermanentCPEFault(code) {
+			t.Errorf("IsPermanentCPEFault(%d) = true, want false", code)
+		}
+	}
+}
+
+func TestIsPermanentTransferFault(t *testing.T) {
+	for _, code := range []int{9013, 9018, 9019} {
+		if !IsPermanentTransferFault(code) {
+			t.Errorf("IsPermanentTransferFault(%d) = false, want true", code)
+		}
+	}
+	for _, code := range []int{0, 9002, 9010, 9012, 9015, 9016, 9017} {
+		if IsPermanentTransferFault(code) {
+			t.Errorf("IsPermanentTransferFault(%d) = true, want false", code)
+		}
+	}
+}

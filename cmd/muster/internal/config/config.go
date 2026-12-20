@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"regexp"
 	"strings"
@@ -31,6 +32,14 @@ type Config struct {
 	Metrics  Metrics   `yaml:"metrics"`
 	Store    StoreConf `yaml:"store"`
 	Outputs  []Output  `yaml:"outputs"`
+	Outbound Outbound  `yaml:"outbound"`
+}
+
+// Outbound bounds where connection requests and webhooks may go.
+type Outbound struct {
+	// Allow lists prefixes reachable despite the address rules, which
+	// refuse loopback, link-local and multicast addresses.
+	Allow []string `yaml:"allow"`
 }
 
 // Log sets the log level: debug, info, warn or error.
@@ -316,6 +325,11 @@ func (c *Config) check() error {
 	}
 	if len(c.API.Tokens) == 0 {
 		add("api.tokens: at least one token is needed; every call but the health check needs one")
+	}
+	for _, a := range c.Outbound.Allow {
+		if _, err := netip.ParsePrefix(strings.TrimSpace(a)); err != nil {
+			add("outbound.allow: %q is not a prefix such as 10.0.0.0/8", a)
+		}
 	}
 	if c.Store.Key != "" {
 		if _, err := c.StoreKey(); err != nil {

@@ -33,13 +33,28 @@ const (
 )
 
 // ParseAuthorization parses an HTTP Digest Authorization header value.
-// Expects the value after "Digest " prefix.
+//
+// Only the nonce is required. It is what ties the request to a challenge
+// this service issued, and Authenticate checks it before deciding
+// anything else. The username and response may be empty: a CPE configured
+// with no ACS username or password sends both as "", on the preemptive
+// request and again in its answer to the challenge, and an AuthPolicy
+// trust admission, which verifies nothing about the credential, has no
+// reason to turn such a unit away before the policy sees it. Nothing that
+// checks a password is loosened by this: the digest check refuses an
+// empty response on its own, and a stored credential is matched by its
+// username, so an empty one selects none.
+//
+// The error names the fields the header carried, never a value, so the
+// refusal log line says what a vendor's header looks like.
 func ParseAuthorization(header string) (*DigestParams, error) {
 	if !strings.HasPrefix(header, "Digest ") {
 		return nil, fmt.Errorf("not a Digest authorization header")
 	}
 	params := &DigestParams{}
 	parts := header[len("Digest "):]
+	var present []string
+	unrecognised := 0
 	for _, field := range splitFields(parts) {
 		field = strings.TrimSpace(field)
 		idx := strings.IndexByte(field, '=')
@@ -71,10 +86,20 @@ func ParseAuthorization(header string) (*DigestParams, error) {
 			params.Algorithm = val
 		case "opaque":
 			params.Opaque = val
+		default:
+			unrecognised++
+			continue
 		}
+		if val == "" {
+			key += "(empty)"
+		}
+		present = append(present, key)
 	}
-	if params.Username == "" || params.Nonce == "" || params.Response == "" {
-		return nil, fmt.Errorf("missing required digest fields")
+	if params.Nonce == "" {
+		if unrecognised > 0 {
+			present = append(present, fmt.Sprintf("%d unrecognised", unrecognised))
+		}
+		return nil, fmt.Errorf("digest header carries no nonce (fields present: %s)", strings.Join(present, ", "))
 	}
 	return params, nil
 }
@@ -220,7 +245,36 @@ func ParseDigestChallenge(header string) (*DigestChallenge, error) {
 	if c.Nonce == "" {
 		return nil, fmt.Errorf("missing nonce in digest challenge")
 	}
+	if c.QOP != "" {
+		chosen, err := chooseQOP(c.QOP)
+		if err != nil {
+			return nil, err
+		}
+		c.QOP = chosen
+	}
 	return c, nil
+}
+
+// chooseQOP reduces the challenge's qop to the single value the
+// response will name. RFC 7616 lets a server offer a comma-separated
+// list and requires the client to pick one; Sagemcom's gSOAP stack
+// offers "auth,auth-int" on every connection request. Carrying the list
+// through unreduced produced a response computed by the RFC 2617
+// no-qop formula (ComputeResponse matches "auth" exactly) under a
+// qop=auth,auth-int header no CPE accepts, so every such device
+// refused every credential.
+//
+// auth-int is not offered back: it hashes the entity body, and there is
+// no body on the GET a connection request makes. A challenge offering
+// only auth-int is an error rather than a wrong answer computed
+// quietly.
+func chooseQOP(list string) (string, error) {
+	for _, v := range strings.Split(list, ",") {
+		if strings.TrimSpace(v) == "auth" {
+			return "auth", nil
+		}
+	}
+	return "", fmt.Errorf("digest challenge offers qop %q, of which none is supported", list)
 }
 
 // ComputeDigestAuth generates a full Authorization header value for HTTP Digest auth.

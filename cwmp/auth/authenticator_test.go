@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -183,5 +184,22 @@ func TestNewRefusesBadConfig(t *testing.T) {
 	}
 	if _, err := New[string](Config{Digest: true, Algorithm: "SHA-1"}, v, nonces, nil); err == nil {
 		t.Error("unsupported algorithm: want an error")
+	}
+}
+
+// RDK-B's TR-069 client crashes on an unquoted algorithm token, so MD5,
+// the default, is not named.
+func TestChallengeNamesOnlyANonDefaultAlgorithm(t *testing.T) {
+	for alg, want := range map[string]bool{"": false, "MD5": false, DigestAlgorithmSHA256: true} {
+		a := newTestAuth(t, Config{Digest: true, Algorithm: alg}, memStore{}, nil)
+		rec := httptest.NewRecorder()
+		a.Challenge(rec, false)
+		h := rec.Header().Get("WWW-Authenticate")
+		if got := strings.Contains(h, "algorithm="); got != want {
+			t.Errorf("algorithm %q: challenge %q", alg, h)
+		}
+		if c, err := ParseDigestChallenge(h); err != nil || len(c.Nonce) != NonceLength {
+			t.Errorf("algorithm %q: nonce %v, %v; want %d characters", alg, c, err, NonceLength)
+		}
 	}
 }

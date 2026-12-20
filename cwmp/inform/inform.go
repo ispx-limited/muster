@@ -41,11 +41,6 @@ type Request struct {
 	ParameterList []ParameterValue
 }
 
-// Response is the InformResponse data (MaxEnvelopes is always 1).
-type Response struct {
-	MaxEnvelopes int
-}
-
 // xmlInform is the XML deserialization target for the Inform body.
 type xmlInform struct {
 	DeviceID     DeviceID         `xml:"DeviceId"`

@@ -81,6 +81,16 @@ type reply struct {
 	env *soap.Envelope
 }
 
+// outbound is an RPC on its way to the CPE. wait is how long the CPE
+// has to answer it.
+type outbound struct {
+	envelope []byte
+	wait     time.Duration
+}
+
+// maxAnswerWait bounds how long one RPC may wait for its answer.
+const maxAnswerWait = time.Hour
+
 // Session is an open CWMP session with one CPE.
 type Session[A any] struct {
 	id        string
@@ -94,8 +104,8 @@ type Session[A any] struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	out       chan []byte // an RPC envelope, from Do to the held request
-	in        chan reply  // the CPE's answer, from its request to Do
+	out       chan outbound // an RPC, from Do to the held request
+	in        chan reply    // the CPE's answer, from its request to Do
 	ended     chan struct{}
 	driveDone chan struct{}
 
@@ -103,6 +113,8 @@ type Session[A any] struct {
 	endErr  error
 
 	mu       sync.Mutex
+	deadline *time.Timer
+	ends     time.Time
 	state    sessionState
 	driving  bool
 	cpeTimer *time.Timer
@@ -166,8 +178,15 @@ func (s *Session[A]) Do(ctx context.Context, req rpc.Request) (*Response, error)
 		return nil, fmt.Errorf("cwmp: marshal %s: %w", req.Method(), err)
 	}
 
+	// A deadline on ctx is how long the caller will wait for this answer,
+	// and the CPE is given that long: a whole-tree read can take minutes.
+	wait := s.h.cfg.CPETimeout
+	if d, ok := ctx.Deadline(); ok && time.Until(d) > wait {
+		wait = min(time.Until(d), maxAnswerWait)
+	}
+
 	select {
-	case s.out <- envelope:
+	case s.out <- outbound{envelope: envelope, wait: wait}:
 	case <-s.ended:
 		return nil, ErrSessionEnded
 	case <-ctx.Done():
@@ -222,6 +241,9 @@ func (s *Session[A]) end(err error) {
 		if s.cpeTimer != nil {
 			s.cpeTimer.Stop()
 		}
+		if s.deadline != nil {
+			s.deadline.Stop()
+		}
 		sent, faults := s.sent, s.faults
 		s.mu.Unlock()
 		close(s.ended)
@@ -239,13 +261,21 @@ func (s *Session[A]) end(err error) {
 }
 
 // armCPETimer starts the wait for the CPE's next request.
-func (s *Session[A]) armCPETimer() {
+func (s *Session[A]) armCPETimer() { s.armCPETimerFor(s.h.cfg.CPETimeout) }
+
+// armCPETimerFor starts a wait of d, and keeps the session open at least
+// that long.
+func (s *Session[A]) armCPETimerFor(d time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.cpeTimer != nil {
 		s.cpeTimer.Stop()
 	}
-	s.cpeTimer = time.AfterFunc(s.h.cfg.CPETimeout, func() { s.end(ErrCPETimeout) })
+	s.cpeTimer = time.AfterFunc(d, func() { s.end(ErrCPETimeout) })
+	if until := time.Now().Add(d); until.After(s.ends) && s.deadline != nil {
+		s.ends = until
+		s.deadline.Reset(time.Until(until))
+	}
 }
 
 // stopCPETimer stops the wait for the CPE's request, which has

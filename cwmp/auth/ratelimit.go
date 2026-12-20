@@ -34,6 +34,15 @@ type limiterEntry struct {
 // is for a host that admits some devices without verifying a credential
 // (on first contact from a known network, say): one address must not
 // admit devices that way without limit.
+//
+// Every budget is per instance, so N instances allow N times each
+// budget to a source that reaches all of them. That is kept on purpose:
+// the budgets slow a guess rather than stop it, and a small multiple of
+// ten failures a minute leaves an online guess against a device
+// credential just as hopeless. A shared counter would add a round trip
+// to every authentication and fail open or closed whenever its store is
+// away. The nonce replay record is what must be shared, because a replay
+// is refused once or not at all.
 type RateLimiter struct {
 	deviceLimit  rate.Limit
 	deviceBurst  int

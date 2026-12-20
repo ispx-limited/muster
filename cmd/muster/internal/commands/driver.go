@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/ispx-limited/muster/cwmp"
+	"github.com/ispx-limited/muster/cwmp/rpc"
 )
 
 // Event is something that happened to a command.
@@ -68,7 +70,7 @@ func (d Driver[A]) Drive(ctx context.Context, s *cwmp.Session[A]) error {
 func (d Driver[A]) run(ctx context.Context, s *cwmp.Session[A], c *command) error {
 	q := d.Queue
 	for i, req := range c.rpcs {
-		resp, err := s.Do(ctx, req)
+		resp, err := do(ctx, s, req, c.answer)
 		result := Result{Method: req.Method()}
 		var fault *cwmp.Fault
 		switch {
@@ -108,6 +110,16 @@ func (d Driver[A]) run(ctx context.Context, s *cwmp.Session[A], c *command) erro
 		}
 	}
 	return nil
+}
+
+// do sends one RPC, giving the CPE answer as long to answer when set.
+func do[A any](ctx context.Context, s *cwmp.Session[A], req rpc.Request, answer time.Duration) (*cwmp.Response, error) {
+	if answer > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, answer)
+		defer cancel()
+	}
+	return s.Do(ctx, req)
 }
 
 func parse(method string, resp *cwmp.Response) (any, error) {

@@ -58,7 +58,7 @@ cwmp:
     hold_timeout: 30s          # how long a CPE's request is held for the driver
     cpe_timeout: 30s           # how long the CPE has to send its next request
     timeout: 5m                # a whole session
-    max_body_size: 262144
+    max_body_size: 4194304
   connection_request:
     timeout: 10s
   commands:
@@ -98,6 +98,9 @@ metrics:
 store:
   path: /var/lib/muster/muster.db   # omit to keep everything in memory
   key: "${MUSTER_STORE_KEY}"
+
+outbound:
+  allow: []                    # prefixes reachable despite the address rules
 
 outputs:
   - type: nats
@@ -213,6 +216,16 @@ With `metrics.address` set, `/metrics` there serves Prometheus counters:
 Informs admitted and shed, sessions by outcome, open sessions, connected
 agents, and per output the events sent, failed and dropped. It has no
 authentication, so keep it on a private address.
+
+## Outbound requests
+
+A connection request goes to the URL the CPE reported, and a webhook to
+the URL in this file. Neither reaches a loopback, link-local (including
+169.254.169.254), multicast or broadcast address, checked against the
+address actually dialled, and neither follows a redirect. Private
+ranges, where CPEs live, are open. `outbound.allow` lists prefixes to
+reach anyway, such as `127.0.0.0/8` for a lab whose CPEs run on the
+same host.
 
 ## Outputs
 

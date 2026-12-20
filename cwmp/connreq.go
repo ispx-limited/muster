@@ -8,10 +8,12 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/ispx-limited/muster/cwmp/auth"
+	"github.com/ispx-limited/muster/internal/egress"
 )
 
 // ConnectionRequestStatus is the outcome of a connection request.
@@ -28,6 +30,10 @@ const (
 	ConnectionRequestUnreachable ConnectionRequestStatus = "unreachable"
 	// ConnectionRequestTimeout: the CPE did not answer in time.
 	ConnectionRequestTimeout ConnectionRequestStatus = "timeout"
+	// ConnectionRequestThrottled: the CPE answered 503 because it took a
+	// connection request moments ago, which TR-069 3.2.2 lets it limit.
+	// It is reachable and has said when to ask again (RetryAfter).
+	ConnectionRequestThrottled ConnectionRequestStatus = "throttled"
 )
 
 // ConnectionRequestResult is what a connection request came to.
@@ -35,6 +41,9 @@ type ConnectionRequestResult struct {
 	Status     ConnectionRequestStatus
 	HTTPStatus int
 	Duration   time.Duration
+	// RetryAfter is when a throttled CPE asked to be asked again, from
+	// its Retry-After, between a second and a minute.
+	RetryAfter time.Duration
 	Err        error
 }
 
@@ -43,24 +52,24 @@ type ConnectionRequestResult struct {
 // Digest or Basic challenge with the credential the CPE was given.
 //
 // The URL comes from the CPE, so the request goes only to http and
-// https URLs and follows no redirect: a CPE cannot point it anywhere a
-// redirect would lead.
+// https URLs, never to a loopback, link-local or multicast address
+// (checked against the address dialled), and follows no redirect.
 type ConnectionRequester struct {
 	client *http.Client
 }
 
 // NewConnectionRequester returns a requester whose requests each take
-// at most timeout. Zero is 10 seconds.
-func NewConnectionRequester(timeout time.Duration) *ConnectionRequester {
+// at most timeout (zero is 10 seconds). allow lists prefixes to reach
+// despite the address rules, such as a lab's loopback.
+func NewConnectionRequester(timeout time.Duration, allow ...string) (*ConnectionRequester, error) {
 	if timeout <= 0 {
 		timeout = 10 * time.Second
 	}
-	return &ConnectionRequester{client: &http.Client{
-		Timeout: timeout,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}}
+	policy, err := egress.New(allow...)
+	if err != nil {
+		return nil, err
+	}
+	return &ConnectionRequester{client: policy.Client(timeout)}, nil
 }
 
 // Request sends a connection request to rawURL.
@@ -84,6 +93,9 @@ func (c *ConnectionRequester) request(ctx context.Context, rawURL, username, pas
 	if accepted(resp.StatusCode) {
 		return ConnectionRequestResult{Status: ConnectionRequestAccepted, HTTPStatus: resp.StatusCode}
 	}
+	if resp.StatusCode == http.StatusServiceUnavailable {
+		return throttled(resp)
+	}
 	if resp.StatusCode != http.StatusUnauthorized {
 		return ConnectionRequestResult{Status: ConnectionRequestRefused, HTTPStatus: resp.StatusCode, Err: fmt.Errorf("cwmp: connection request answered %d", resp.StatusCode)}
 	}
@@ -98,6 +110,9 @@ func (c *ConnectionRequester) request(ctx context.Context, rawURL, username, pas
 	}
 	if accepted(resp.StatusCode) {
 		return ConnectionRequestResult{Status: ConnectionRequestAccepted, HTTPStatus: resp.StatusCode}
+	}
+	if resp.StatusCode == http.StatusServiceUnavailable {
+		return throttled(resp)
 	}
 	return ConnectionRequestResult{Status: ConnectionRequestRefused, HTTPStatus: resp.StatusCode, Err: fmt.Errorf("cwmp: connection request answered %d after authenticating", resp.StatusCode)}
 }
@@ -141,6 +156,25 @@ func answerChallenge(challenges []string, username, password, requestURI string)
 		}
 	}
 	return "", errors.New("cwmp: connection request answered 401 without a Digest or Basic challenge")
+}
+
+// throttled reads how long a 503 asks the caller to wait, from
+// Retry-After as seconds or as an HTTP date, between a second and a
+// minute; five seconds when it names none.
+func throttled(resp *http.Response) ConnectionRequestResult {
+	after := 5 * time.Second
+	if v := strings.TrimSpace(resp.Header.Get("Retry-After")); v != "" {
+		if secs, err := strconv.Atoi(v); err == nil && secs >= 0 {
+			after = time.Duration(secs) * time.Second
+		} else if at, err := http.ParseTime(v); err == nil {
+			after = time.Until(at)
+		}
+	}
+	after = min(max(after, time.Second), time.Minute)
+	return ConnectionRequestResult{
+		Status: ConnectionRequestThrottled, HTTPStatus: resp.StatusCode, RetryAfter: after,
+		Err: fmt.Errorf("cwmp: the CPE is limiting connection requests; ask again in %s", after),
+	}
 }
 
 func accepted(code int) bool { return code == http.StatusOK || code == http.StatusNoContent }

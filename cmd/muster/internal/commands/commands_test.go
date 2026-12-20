@@ -266,3 +266,25 @@ func TestWaitReturnsWhenTheContextEnds(t *testing.T) {
 		t.Errorf("got %+v", got)
 	}
 }
+
+func TestAnswerTimeoutLetsASlowCPEAnswer(t *testing.T) {
+	ev := &events{}
+	q := New(Config{Emit: ev.emit})
+	h, err := cwmp.New(cwmp.Config[struct{}]{Driver: Driver[struct{}]{Queue: q}, CPETimeout: 100 * time.Millisecond, HoldTimeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	t.Cleanup(func() { h.Shutdown(); srv.Close(); q.Close() })
+	jar, _ := cookiejar.New(nil)
+	r := &rig{t: t, q: q, ev: ev, url: srv.URL, client: &http.Client{Jar: jar, Timeout: 10 * time.Second}}
+
+	cmd, _ := q.EnqueueWith(deviceID, rpcs(t, `[{"method":"GetParameterNames","params":{"parameter_path":"Device.","next_level":false}}]`), Options{ExpiresIn: time.Minute, AnswerTimeout: 3 * time.Second})
+	r.post(informBody)
+	_, env := r.post("")
+	time.Sleep(500 * time.Millisecond)
+	r.post(envelope(env.Header.ID, `<cwmp:GetParameterNamesResponse><ParameterList></ParameterList></cwmp:GetParameterNamesResponse>`))
+	if got, _ := q.Wait(context.Background(), cmd.ID); got.Status != Completed {
+		t.Errorf("command = %+v", got)
+	}
+}

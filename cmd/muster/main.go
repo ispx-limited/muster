@@ -152,6 +152,7 @@ func run(cfg *config.Config, logger *slog.Logger) error {
 		ConnectionRequestTimeout: cfg.CWMP.ConnectionRequest.Timeout.Duration,
 		USP:                      ucfg,
 		MaxWait:                  cfg.API.MaxWait.Duration,
+		OutboundAllow:            cfg.Outbound.Allow,
 	})
 	if err != nil {
 		return err
@@ -164,7 +165,7 @@ func run(cfg *config.Config, logger *slog.Logger) error {
 		case "nats":
 			out, err = events.NewNATS(o.URL, o.Subject)
 		case "webhook":
-			out = events.NewWebhook(o.URL, o.Secret)
+			out, err = events.NewWebhook(o.URL, o.Secret, cfg.Outbound.Allow...)
 		}
 		if err != nil {
 			return fmt.Errorf("output %s: %w", o.Name, err)
@@ -247,8 +248,12 @@ func run(cfg *config.Config, logger *slog.Logger) error {
 	}
 	shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	// Sessions end first, so held CWMP requests are answered and the
-	// servers can finish.
+	// Sessions in progress finish first, within half the budget, while
+	// new ones are turned away; whatever is left is then ended, so held
+	// CWMP requests are answered and the servers can finish.
+	drain, cancelDrain := context.WithTimeout(context.Background(), 5*time.Second)
+	a.CWMP.Drain(drain)
+	cancelDrain()
 	a.CWMP.Shutdown()
 	a.USP.Close()
 	for _, s := range servers {

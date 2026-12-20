@@ -60,6 +60,9 @@ func newRig(t *testing.T) *rig {
 		},
 		CWMP: cwmp.Config[string]{HoldTimeout: 5 * time.Second},
 		USP:  usp.Config[string]{EndpointID: "self::muster"},
+		// The simulated CPE listens on loopback, which the address rules
+		// refuse.
+		OutboundAllow: []string{"127.0.0.0/8"},
 	})
 	if err != nil {
 		t.Fatal(err)

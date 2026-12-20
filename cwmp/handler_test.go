@@ -467,3 +467,96 @@ func TestPanickingDriverEndsOnlyItsSession(t *testing.T) {
 		t.Errorf("last event = %+v", rec.last())
 	}
 }
+
+// The cookie is asserted as the wire form, because a parser in CPE
+// firmware reads the header, not net/http's struct.
+func TestCookieIsBare(t *testing.T) {
+	h, err := New(Config[struct{}]{Driver: DriverFunc[struct{}](func(context.Context, *Session[struct{}]) error { return nil })})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Shutdown()
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(informBody("ABC123"))))
+	set := rec.Header().Get("Set-Cookie")
+	name, rest, _ := strings.Cut(set, "=")
+	value, attrs, _ := strings.Cut(rest, ";")
+	if name != CookieName || len(value) != 32 || strings.TrimSpace(attrs) != "Path=/" {
+		t.Errorf("Set-Cookie = %q, want %s=<id>; Path=/", set, CookieName)
+	}
+}
+
+func TestDefaultBodyLimitTakesALargeAnswer(t *testing.T) {
+	h, _ := New(Config[struct{}]{Driver: DriverFunc[struct{}](func(context.Context, *Session[struct{}]) error { return nil })})
+	if h.cfg.MaxBodySize < 1<<20 {
+		t.Errorf("default body limit %d is below the 380 KiB a real CPE sends", h.cfg.MaxBodySize)
+	}
+}
+
+// A caller that waits longer for an answer than CPETimeout gets it, and
+// so does the session budget.
+func TestSlowAnswerWithinTheCallersDeadline(t *testing.T) {
+	got := make(chan error, 1)
+	driver := DriverFunc[struct{}](func(ctx context.Context, s *Session[struct{}]) error {
+		ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		_, err := s.Do(ctx, &rpc.GetParameterValuesRequest{ParameterNames: []string{"Device."}})
+		got <- err
+		return err
+	})
+	_, srv := serve(t, Config[struct{}]{Driver: driver, CPETimeout: 100 * time.Millisecond, SessionTimeout: 200 * time.Millisecond})
+	c := newCPE(t, srv.URL)
+	c.post(informBody("ABC123"))
+	_, body := c.post("")
+	id, _ := cwmpID(t, body)
+	// Longer than both CPETimeout and SessionTimeout.
+	time.Sleep(600 * time.Millisecond)
+	code, _ := c.post(envelope(id, `<cwmp:GetParameterValuesResponse><ParameterList></ParameterList></cwmp:GetParameterValuesResponse>`))
+	if code != http.StatusNoContent {
+		t.Fatalf("answer: %d", code)
+	}
+	if err := <-got; err != nil {
+		t.Errorf("Do = %v", err)
+	}
+}
+
+func TestDrainTurnsInformsAwayAndWaitsForSessions(t *testing.T) {
+	release := make(chan struct{})
+	driver := DriverFunc[struct{}](func(ctx context.Context, s *Session[struct{}]) error {
+		<-release
+		return nil
+	})
+	h, srv := serve(t, Config[struct{}]{Driver: driver})
+	busy := newCPE(t, srv.URL)
+	busy.post(informBody("ABC123"))
+	done := make(chan int, 1)
+	go func() { code, _ := busy.post(""); done <- code }()
+	waitFor(t, "session held", func() bool { return h.Sessions() == 1 })
+
+	drained := make(chan struct{})
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		h.Drain(ctx)
+		close(drained)
+	}()
+	waitFor(t, "draining", func() bool { h.mu.Lock(); defer h.mu.Unlock(); return h.draining })
+	other := newCPE(t, srv.URL)
+	if code, _ := other.post(informBody("XYZ789")); code != http.StatusServiceUnavailable {
+		t.Errorf("Inform while draining: %d", code)
+	}
+	select {
+	case <-drained:
+		t.Fatal("Drain returned with a session open")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	if code := <-done; code != http.StatusNoContent {
+		t.Errorf("the session in progress ended with %d", code)
+	}
+	select {
+	case <-drained:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Drain did not return after the last session")
+	}
+}

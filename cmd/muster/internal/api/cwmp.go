@@ -102,6 +102,7 @@ type commandRequest struct {
 	Wait              string         `json:"wait"`
 	ExpiresIn         string         `json:"expires_in"`
 	Hold              string         `json:"hold"`
+	Timeout           string         `json:"timeout"`
 }
 
 // known reports whether a device has connected, now or before.
@@ -131,7 +132,8 @@ func (s *Server[C, U]) sendCWMPCommand(w http.ResponseWriter, r *http.Request) {
 	wait, err1 := duration(req.Wait, 0)
 	expires, err2 := duration(req.ExpiresIn, 5*time.Minute)
 	hold, err3 := duration(req.Hold, 0)
-	if err := errors.Join(err1, err2, err3); err != nil {
+	answer, err4 := duration(req.Timeout, 0)
+	if err := errors.Join(err1, err2, err3, err4); err != nil {
 		problem(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -149,7 +151,11 @@ func (s *Server[C, U]) sendCWMPCommand(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cmd, err := s.cfg.Queue.Enqueue(id, req.RPCs, hold, expires)
+	if answer > time.Hour {
+		problem(w, r, http.StatusBadRequest, "timeout is at most 1h.")
+		return
+	}
+	cmd, err := s.cfg.Queue.EnqueueWith(id, req.RPCs, commands.Options{Hold: hold, ExpiresIn: expires, AnswerTimeout: answer})
 	var invalid *commands.InvalidError
 	switch {
 	case errors.As(err, &invalid):
@@ -193,7 +199,7 @@ func (s *Server[C, U]) wake(ctx context.Context, d store.CWMPDevice) commands.Co
 		user, pass = c.ConnectionRequestUsername, c.ConnectionRequestPassword
 	}
 	res := s.cfg.Requester.Request(ctx, d.ConnectionRequestURL, user, pass)
-	out := commands.ConnectionRequest{Status: string(res.Status), HTTPStatus: res.HTTPStatus, DurationMS: res.Duration.Milliseconds()}
+	out := commands.ConnectionRequest{Status: string(res.Status), HTTPStatus: res.HTTPStatus, DurationMS: res.Duration.Milliseconds(), RetryAfterMS: res.RetryAfter.Milliseconds()}
 	data := map[string]any{"status": out.Status, "duration_ms": out.DurationMS}
 	if res.Err != nil {
 		data["error"] = res.Err.Error()

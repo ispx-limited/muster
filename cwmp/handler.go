@@ -48,7 +48,9 @@ type Config[A any] struct {
 	Metrics Metrics
 	Logger  *slog.Logger
 
-	// MaxBodySize bounds a request body. Default 256 KiB.
+	// MaxBodySize bounds a request body. Default 4 MiB: an Arris
+	// NVG578LX answers a GetParameterValues of its WLANConfiguration
+	// table with 380 KiB.
 	MaxBodySize int64
 	// MaxConcurrentInforms bounds the Informs being processed at once.
 	// Default 512.
@@ -79,6 +81,7 @@ type Handler[A any] struct {
 	mu       sync.Mutex
 	sessions map[string]*Session[A]
 	byDevice map[string]*Session[A]
+	draining bool
 }
 
 // New returns a Handler.
@@ -93,7 +96,7 @@ func New[A any](cfg Config[A]) (*Handler[A], error) {
 		cfg.Logger = slog.New(slog.DiscardHandler)
 	}
 	if cfg.MaxBodySize <= 0 {
-		cfg.MaxBodySize = 256 << 10
+		cfg.MaxBodySize = 4 << 20
 	}
 	if cfg.MaxConcurrentInforms <= 0 {
 		cfg.MaxConcurrentInforms = 512
@@ -135,6 +138,26 @@ func (h *Handler[A]) InSession(deviceID string) bool {
 	defer h.mu.Unlock()
 	_, ok := h.byDevice[deviceID]
 	return ok
+}
+
+// Drain stops admitting Informs, answering each with a 503 and
+// Retry-After, and waits until the open sessions have ended or ctx ends,
+// whichever is first. A session is several requests, so stopping an
+// instance without draining cuts every session in progress; a CPE turned
+// away retries, and a load balancer sends it elsewhere.
+func (h *Handler[A]) Drain(ctx context.Context) {
+	h.mu.Lock()
+	h.draining = true
+	h.mu.Unlock()
+	t := time.NewTicker(50 * time.Millisecond)
+	defer t.Stop()
+	for h.Sessions() > 0 {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
 }
 
 // Shutdown ends every open session. It does not wait for drivers.
@@ -180,6 +203,9 @@ func (h *Handler[A]) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
+			// The session ends here, so it is said where it can be seen.
+			h.cfg.Logger.Warn("cwmp: request body over the limit; the session ends",
+				"source", h.clientIP(r), "content_length", r.ContentLength, "limit", h.cfg.MaxBodySize)
 			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
 			return
 		}
@@ -211,6 +237,14 @@ func (h *Handler[A]) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // one of the RPCs a CPE may send the ACS.
 func (h *Handler[A]) request(w http.ResponseWriter, r *http.Request, s *Session[A], body []byte) {
 	if s == nil && bytes.Contains(body, informSniff) {
+		h.mu.Lock()
+		draining := h.draining
+		h.mu.Unlock()
+		if draining {
+			w.Header().Set("Retry-After", "5")
+			http.Error(w, "this instance is stopping", http.StatusServiceUnavailable)
+			return
+		}
 		gate := h.adm.admit(body)
 		if gate == nil {
 			h.cfg.Metrics.InformShed()
@@ -439,15 +473,15 @@ func (h *Handler[A]) pump(w http.ResponseWriter, r *http.Request, s *Session[A])
 	hold := time.NewTimer(h.cfg.HoldTimeout)
 	defer hold.Stop()
 	select {
-	case envelope := <-s.out:
+	case o := <-s.out:
 		s.mu.Lock()
 		s.state = stateAwaiting
 		s.sent++
 		s.mu.Unlock()
 		// Armed before the write: a fast CPE can answer before Write
 		// returns.
-		s.armCPETimer()
-		if err := h.writeRPC(w, r, s.id, envelope); err != nil {
+		s.armCPETimerFor(o.wait)
+		if err := h.writeRPC(w, r, s.id, o.envelope); err != nil {
 			s.end(ErrCPEGone)
 		}
 	case <-s.driveDone:
@@ -464,7 +498,7 @@ func (h *Handler[A]) pump(w http.ResponseWriter, r *http.Request, s *Session[A])
 }
 
 func (h *Handler[A]) open(req *inform.Request, ns string, admission A, source string) *Session[A] {
-	ctx, cancel := context.WithTimeout(context.Background(), h.cfg.SessionTimeout)
+	ctx, cancel := context.WithCancel(context.Background())
 	s := &Session[A]{
 		id:        newSessionID(),
 		h:         h,
@@ -475,16 +509,14 @@ func (h *Handler[A]) open(req *inform.Request, ns string, admission A, source st
 		started:   time.Now(),
 		ctx:       ctx,
 		cancel:    cancel,
-		out:       make(chan []byte),
+		out:       make(chan outbound),
 		in:        make(chan reply),
 		ended:     make(chan struct{}),
 		driveDone: make(chan struct{}),
 	}
-	context.AfterFunc(ctx, func() {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			s.end(ErrSessionTimeout)
-		}
-	})
+	// The session's budget, which an RPC given longer to answer extends.
+	s.ends = s.started.Add(h.cfg.SessionTimeout)
+	s.deadline = time.AfterFunc(h.cfg.SessionTimeout, func() { s.end(ErrSessionTimeout) })
 
 	device := req.DeviceID.ID()
 	h.mu.Lock()
@@ -537,15 +569,18 @@ func (h *Handler[A]) clientIP(r *http.Request) string {
 	return r.RemoteAddr
 }
 
+// setCookie sends the bare cookie: name, value, path, and Secure where
+// TLS is terminated. HttpOnly and SameSite defend a browser and Max-Age
+// is enforced here anyway, and each is one more attribute a minimal
+// parser in CPE firmware can fail on. A CPE that fails returns no
+// cookie, and its empty POST then matches no session: an ARRIS X5042
+// informed for hours without completing one.
 func (h *Handler[A]) setCookie(w http.ResponseWriter, id string) {
 	http.SetCookie(w, &http.Cookie{
-		Name:     CookieName,
-		Value:    id,
-		Path:     h.cfg.CookiePath,
-		HttpOnly: true,
-		Secure:   h.cfg.CookieSecure,
-		SameSite: http.SameSiteStrictMode,
-		MaxAge:   int(h.cfg.SessionTimeout.Seconds()),
+		Name:   CookieName,
+		Value:  id,
+		Path:   h.cfg.CookiePath,
+		Secure: h.cfg.CookieSecure,
 	})
 }
 
@@ -595,11 +630,10 @@ func (h *Handler[A]) fault(w http.ResponseWriter, s *Session[A], cwmpID, ns stri
 // closeSession ends the CPE's side with an empty 204.
 func (h *Handler[A]) closeSession(w http.ResponseWriter) {
 	http.SetCookie(w, &http.Cookie{
-		Name:     CookieName,
-		Value:    "",
-		Path:     h.cfg.CookiePath,
-		MaxAge:   -1,
-		HttpOnly: true,
+		Name:   CookieName,
+		Value:  "",
+		Path:   h.cfg.CookiePath,
+		MaxAge: -1,
 	})
 	w.Header().Set("Connection", "close")
 	w.WriteHeader(http.StatusNoContent)

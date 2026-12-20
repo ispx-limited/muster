@@ -211,8 +211,13 @@ type ChangeDUStateRequest struct {
 // ChangeDUStateResponse is the (empty) CPE to ACS response payload.
 type ChangeDUStateResponse struct{}
 
+// Each operation is its own Operations element whose xsi:type names
+// the struct (cwmp-1-2.xsd: Operations is the abstract OperationStruct,
+// maxOccurs unbounded). CPEs dispatch on that attribute; a SOAP array
+// of bare InstallOpStruct elements is rejected as missing Operations.
 type xmlInstallOp struct {
-	XMLName         xml.Name `xml:"InstallOpStruct"`
+	XMLName         xml.Name `xml:"Operations"`
+	Type            string   `xml:"xsi:type,attr"`
 	URL             string   `xml:"URL"`
 	UUID            string   `xml:"UUID"`
 	Username        string   `xml:"Username"`
@@ -221,7 +226,8 @@ type xmlInstallOp struct {
 }
 
 type xmlUpdateOp struct {
-	XMLName  xml.Name `xml:"UpdateOpStruct"`
+	XMLName  xml.Name `xml:"Operations"`
+	Type     string   `xml:"xsi:type,attr"`
 	UUID     string   `xml:"UUID"`
 	Version  string   `xml:"Version"`
 	URL      string   `xml:"URL"`
@@ -230,21 +236,17 @@ type xmlUpdateOp struct {
 }
 
 type xmlUninstallOp struct {
-	XMLName         xml.Name `xml:"UninstallOpStruct"`
+	XMLName         xml.Name `xml:"Operations"`
+	Type            string   `xml:"xsi:type,attr"`
 	UUID            string   `xml:"UUID"`
 	Version         string   `xml:"Version"`
 	ExecutionEnvRef string   `xml:"ExecutionEnvRef"`
 }
 
-type xmlOperations struct {
-	ArrayType string `xml:"soap-enc:arrayType,attr"`
-	Ops       []any  `xml:",any"`
-}
-
 type xmlChangeDUState struct {
-	XMLName    xml.Name      `xml:"cwmp:ChangeDUState"`
-	Operations xmlOperations `xml:"Operations"`
-	CommandKey string        `xml:"CommandKey"`
+	XMLName    xml.Name `xml:"cwmp:ChangeDUState"`
+	Operations []any    `xml:",any"`
+	CommandKey string   `xml:"CommandKey"`
 }
 
 // MarshalChangeDUState produces a SOAP envelope for a ChangeDUState RPC.
@@ -260,12 +262,14 @@ func MarshalChangeDUState(cwmpID, cwmpNS string, req *ChangeDUStateRequest) ([]b
 				return nil, fmt.Errorf("ChangeDUState: install operation %d needs a url", i)
 			}
 			ops = append(ops, xmlInstallOp{
-				URL: op.URL, UUID: op.UUID,
+				Type: "cwmp:InstallOpStruct",
+				URL:  op.URL, UUID: op.UUID,
 				Username: op.Username, Password: op.Password,
 				ExecutionEnvRef: op.ExecutionEnvRef,
 			})
 		case "update":
 			ops = append(ops, xmlUpdateOp{
+				Type: "cwmp:UpdateOpStruct",
 				UUID: op.UUID, Version: op.Version, URL: op.URL,
 				Username: op.Username, Password: op.Password,
 			})
@@ -274,6 +278,7 @@ func MarshalChangeDUState(cwmpID, cwmpNS string, req *ChangeDUStateRequest) ([]b
 				return nil, fmt.Errorf("ChangeDUState: uninstall operation %d needs a uuid", i)
 			}
 			ops = append(ops, xmlUninstallOp{
+				Type: "cwmp:UninstallOpStruct",
 				UUID: op.UUID, Version: op.Version,
 				ExecutionEnvRef: op.ExecutionEnvRef,
 			})
@@ -282,10 +287,7 @@ func MarshalChangeDUState(cwmpID, cwmpNS string, req *ChangeDUStateRequest) ([]b
 		}
 	}
 	return soap.MarshalEnvelope(cwmpID, cwmpNS, xmlChangeDUState{
-		Operations: xmlOperations{
-			ArrayType: fmt.Sprintf("cwmp:OperationStruct[%d]", len(ops)),
-			Ops:       ops,
-		},
+		Operations: ops,
 		CommandKey: req.CommandKey,
 	})
 }

@@ -63,9 +63,10 @@ type Result struct {
 
 // ConnectionRequest is the outcome of the command's connection request.
 type ConnectionRequest struct {
-	Status     string `json:"status"`
-	HTTPStatus int    `json:"http_status,omitempty"`
-	DurationMS int64  `json:"duration_ms"`
+	Status       string `json:"status"`
+	HTTPStatus   int    `json:"http_status,omitempty"`
+	DurationMS   int64  `json:"duration_ms"`
+	RetryAfterMS int64  `json:"retry_after_ms,omitempty"`
 }
 
 // Command is a snapshot of one command.
@@ -83,9 +84,10 @@ type Command struct {
 
 type command struct {
 	Command
-	rpcs []rpc.Request
-	hold time.Duration
-	done chan struct{}
+	rpcs   []rpc.Request
+	hold   time.Duration
+	answer time.Duration
+	done   chan struct{}
 }
 
 func (c *command) finished() bool {
@@ -154,8 +156,26 @@ func New(cfg Config) *Queue {
 // Close stops the sweep.
 func (q *Queue) Close() { close(q.stop) }
 
+// Options shape one command.
+type Options struct {
+	// Hold keeps the session open this long after the command, for the
+	// next one.
+	Hold time.Duration
+	// ExpiresIn is how long the command may stay queued.
+	ExpiresIn time.Duration
+	// AnswerTimeout is how long the CPE has to answer each RPC. Zero is
+	// the engine's CPETimeout. A whole-tree read can take minutes.
+	AnswerTimeout time.Duration
+}
+
 // Enqueue checks rpcs and queues them as one command for deviceID.
 func (q *Queue) Enqueue(deviceID string, rpcs []RPC, hold, expiresIn time.Duration) (Command, error) {
+	return q.EnqueueWith(deviceID, rpcs, Options{Hold: hold, ExpiresIn: expiresIn})
+}
+
+// EnqueueWith is Enqueue with every option.
+func (q *Queue) EnqueueWith(deviceID string, rpcs []RPC, o Options) (Command, error) {
+	hold, expiresIn := o.Hold, o.ExpiresIn
 	reqs := make([]rpc.Request, len(rpcs))
 	results := make([]Result, len(rpcs))
 	for i, r := range rpcs {
@@ -175,7 +195,7 @@ func (q *Queue) Enqueue(deviceID string, rpcs []RPC, hold, expiresIn time.Durati
 			ID: newID(), DeviceID: deviceID, Status: Queued, Results: results,
 			CreatedAt: now, ExpiresAt: now.Add(expiresIn),
 		},
-		rpcs: reqs, hold: hold, done: make(chan struct{}),
+		rpcs: reqs, hold: hold, answer: o.AnswerTimeout, done: make(chan struct{}),
 	}
 
 	q.mu.Lock()

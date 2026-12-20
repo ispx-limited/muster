@@ -596,6 +596,13 @@ components:
             for another. Lets a caller read, decide and write in one
             session. Bounded by the session timeout.
           default: 0s
+        timeout:
+          $ref: "#/components/schemas/Duration"
+          description: |
+            How long the CPE has to answer each RPC, at most 1h. Zero is
+            the configured `cpe_timeout`. A read of a whole tree can take
+            a CPE minutes; the session is kept open for it.
+          default: 0s
 
     CwmpRpc:
       description: One RPC, named as TR-069 names it, with its arguments.
@@ -956,13 +963,19 @@ components:
       required: [status, duration_ms]
       properties:
         status:
-          enum: [accepted, refused, unreachable, timeout]
+          enum: [accepted, throttled, refused, unreachable, timeout]
           description: |
-            `accepted` is a 200 or 204 from the device. `refused` is any
-            other answer, including a failed authentication.
-            `unreachable` could not connect.
+            `accepted` is a 200 or 204 from the device. `throttled` is a
+            503: the device took a connection request moments ago and
+            says when to ask again, in `retry_after_ms`. `refused` is
+            any other answer, including a failed authentication.
+            `unreachable` could not connect, or the URL names a
+            loopback, link-local or multicast address.
         http_status: { type: integer }
         duration_ms: { type: integer }
+        retry_after_ms:
+          type: integer
+          description: Present when `throttled`.
 
     UspAgent:
       type: object

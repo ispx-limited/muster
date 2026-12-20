@@ -105,8 +105,13 @@ func New[A any](cfg Config, v Verifier[A], nonces *NonceService, limiter *RateLi
 // nonce, so the CPE retries without asking anyone for a password.
 func (a *Authenticator[A]) Challenge(w http.ResponseWriter, stale bool) {
 	if a.cfg.Digest {
-		header := fmt.Sprintf(`Digest realm="%s", qop="auth", nonce="%s", algorithm=%s`,
-			a.cfg.Realm, a.nonces.Generate(), a.cfg.Algorithm)
+		header := fmt.Sprintf(`Digest realm="%s", qop="auth", nonce="%s"`, a.cfg.Realm, a.nonces.Generate())
+		// MD5 is the default when a challenge names no algorithm, so it is
+		// left out: RDK-B's TR-069 client dereferences NULL on an unquoted
+		// algorithm token and crash-loops before its first Inform.
+		if a.cfg.Algorithm != DigestAlgorithmMD5 {
+			header += ", algorithm=" + a.cfg.Algorithm
+		}
 		if stale {
 			header += ", stale=true"
 		}
@@ -180,7 +185,7 @@ func (a *Authenticator[A]) proof(r *http.Request, header string) (Proof, error) 
 		if err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrRefused, err)
 		}
-		valid, stale := a.nonces.Validate(params.Nonce, params.NC)
+		valid, stale := a.nonces.Validate(r.Context(), params.Nonce, params.NC)
 		if stale {
 			return nil, ErrStaleNonce
 		}

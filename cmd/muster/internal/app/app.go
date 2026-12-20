@@ -39,6 +39,9 @@ type Config struct {
 
 	// MaxWait caps how long an API call waits for a device.
 	MaxWait time.Duration
+	// OutboundAllow lists prefixes connection requests may reach despite
+	// the address rules.
+	OutboundAllow []string
 }
 
 // App is the assembled binary.
@@ -88,6 +91,11 @@ func New(cfg Config) (*App, error) {
 		return nil, err
 	}
 
+	requester, err := cwmp.NewConnectionRequester(cfg.ConnectionRequestTimeout, cfg.OutboundAllow...)
+	if err != nil {
+		queue.Close()
+		return nil, err
+	}
 	a := &App{Bus: bus, Store: cfg.Store, Queue: queue, CWMP: handler, USP: controller}
 	a.API = api.New(api.Config[string, string]{
 		Version:   cfg.Version,
@@ -95,7 +103,7 @@ func New(cfg Config) (*App, error) {
 		Store:     cfg.Store,
 		Queue:     queue,
 		Sessions:  handler,
-		Requester: cwmp.NewConnectionRequester(cfg.ConnectionRequestTimeout),
+		Requester: requester,
 		USP:       controller,
 		Bus:       bus,
 		Logger:    cfg.Logger,

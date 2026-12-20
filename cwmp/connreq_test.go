@@ -33,7 +33,7 @@ func digestCPE(t *testing.T, user, pass string) *httptest.Server {
 }
 
 func TestConnectionRequest(t *testing.T) {
-	cr := NewConnectionRequester(time.Second)
+	cr, _ := NewConnectionRequester(time.Second, "127.0.0.0/8")
 	ctx := context.Background()
 
 	open := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
@@ -65,7 +65,7 @@ func TestConnectionRequest(t *testing.T) {
 }
 
 func TestConnectionRequestFailures(t *testing.T) {
-	cr := NewConnectionRequester(100 * time.Millisecond)
+	cr, _ := NewConnectionRequester(100*time.Millisecond, "127.0.0.0/8")
 	ctx := context.Background()
 
 	l, _ := net.Listen("tcp", "127.0.0.1:0")
@@ -86,7 +86,7 @@ func TestConnectionRequestFailures(t *testing.T) {
 		t.Errorf("slow CPE: %+v", got)
 	}
 
-	redirect := httptest.NewServer(http.RedirectHandler("http://169.254.169.254/", http.StatusFound))
+	redirect := httptest.NewServer(http.RedirectHandler("http://10.0.0.1/", http.StatusFound))
 	defer redirect.Close()
 	if got := cr.Request(ctx, redirect.URL, "", ""); got.Status != ConnectionRequestRefused || got.HTTPStatus != http.StatusFound {
 		t.Errorf("redirect must not be followed: %+v", got)
@@ -95,6 +95,43 @@ func TestConnectionRequestFailures(t *testing.T) {
 	for _, bad := range []string{"", "ftp://cpe/", "file:///etc/passwd", "http://"} {
 		if got := cr.Request(ctx, bad, "", ""); got.Status != ConnectionRequestRefused || got.Err == nil {
 			t.Errorf("%q: %+v", bad, got)
+		}
+	}
+}
+
+func TestConnectionRequestToAnInternalAddressIsRefused(t *testing.T) {
+	cpe := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("a connection request reached a loopback address")
+	}))
+	defer cpe.Close()
+	cr, _ := NewConnectionRequester(time.Second)
+	if got := cr.Request(context.Background(), cpe.URL, "", ""); got.Status != ConnectionRequestUnreachable || got.Err == nil {
+		t.Errorf("loopback: %+v", got)
+	}
+	if got := cr.Request(context.Background(), "http://169.254.169.254/latest/", "", ""); got.Status != ConnectionRequestUnreachable {
+		t.Errorf("metadata address: %+v", got)
+	}
+	if _, err := NewConnectionRequester(time.Second, "nonsense"); err == nil {
+		t.Error("a bad allow prefix was accepted")
+	}
+}
+
+func TestThrottledConnectionRequest(t *testing.T) {
+	cr, _ := NewConnectionRequester(time.Second, "127.0.0.0/8")
+	for _, tc := range []struct {
+		header string
+		want   time.Duration
+	}{{"", 5 * time.Second}, {"12", 12 * time.Second}, {"0", time.Second}, {"3600", time.Minute}} {
+		cpe := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if tc.header != "" {
+				w.Header().Set("Retry-After", tc.header)
+			}
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}))
+		got := cr.Request(context.Background(), cpe.URL, "", "")
+		cpe.Close()
+		if got.Status != ConnectionRequestThrottled || got.RetryAfter != tc.want {
+			t.Errorf("Retry-After %q: %+v, want %s", tc.header, got, tc.want)
 		}
 	}
 }

@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/ispx-limited/muster/internal/egress"
 )
 
 // NATS publishes each event on a subject built from a template, where
@@ -58,18 +60,19 @@ type Webhook struct {
 	client *http.Client
 }
 
-// NewWebhook returns a webhook output.
-func NewWebhook(url, secret string) *Webhook {
-	w := &Webhook{url: url, client: &http.Client{
-		Timeout: 10 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}}
+// NewWebhook returns a webhook output. It reaches no loopback,
+// link-local or multicast address unless allow names it, and follows no
+// redirect.
+func NewWebhook(url, secret string, allow ...string) (*Webhook, error) {
+	policy, err := egress.New(allow...)
+	if err != nil {
+		return nil, err
+	}
+	w := &Webhook{url: url, client: policy.Client(10 * time.Second)}
 	if secret != "" {
 		w.secret = []byte(secret)
 	}
-	return w
+	return w, nil
 }
 
 // Send implements Output. Anything but a 2xx is a failure.

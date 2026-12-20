@@ -76,14 +76,24 @@ func TestMarshalChangeDUState(t *testing.T) {
 	s := string(data)
 	for _, want := range []string{
 		"<cwmp:ChangeDUState>",
-		"cwmp:OperationStruct[3]",
-		"<InstallOpStruct>", "<UpdateOpStruct>", "<UninstallOpStruct>",
-		"<URL>https://sw.example/app.du</URL>",
-		"<CommandKey>du-1</CommandKey>",
+		`<Operations xsi:type="cwmp:InstallOpStruct"><URL>https://sw.example/app.du</URL><UUID>u-1</UUID>`,
+		`<Operations xsi:type="cwmp:UpdateOpStruct"><UUID>u-2</UUID><Version>2.0</Version>`,
+		`<Operations xsi:type="cwmp:UninstallOpStruct"><UUID>u-3</UUID>`,
+		"</Operations><CommandKey>du-1</CommandKey>",
 	} {
 		if !strings.Contains(s, want) {
-			t.Errorf("missing %q", want)
+			t.Errorf("missing %q in\n%s", want, s)
 		}
+	}
+	// cwmp-1-2.xsd has no array wrapper or bare *OpStruct elements;
+	// real CPEs reject a request shaped that way.
+	for _, bad := range []string{"arrayType", "<InstallOpStruct>", "<UninstallOpStruct>"} {
+		if strings.Contains(s, bad) {
+			t.Errorf("unexpected %q in\n%s", bad, s)
+		}
+	}
+	if n := strings.Count(s, "<Operations "); n != 3 {
+		t.Errorf("want one Operations element per operation, got %d", n)
 	}
 
 	if _, err := MarshalChangeDUState("1", "ns", &ChangeDUStateRequest{}); err == nil {
