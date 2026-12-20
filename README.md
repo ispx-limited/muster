@@ -31,7 +31,9 @@ The packages ported so far, the wire layer:
 
 ## Build and test
 
-Go, at the version in `go.mod`.
+Go, at the version in `go.mod` for the library and in `cmd/muster/go.mod`
+for the binary, which is a module of its own so the library carries none
+of its dependencies.
 
 ```sh
 scripts/bootstrap.sh

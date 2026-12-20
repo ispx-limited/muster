@@ -908,11 +908,13 @@ components:
       properties:
         method: { type: string }
         status:
-          enum: [pending, completed, fault, not_sent]
+          enum: [pending, completed, fault, unanswered, not_sent]
           description: |
             `pending` has not been answered yet. `completed` carries
-            `response`. `fault` carries `fault`. `not_sent` followed a
-            fault, or the session ended first.
+            `response`. `fault` carries `fault`. `unanswered` was in
+            progress when the session ended, so whether it took effect
+            is unknown. `not_sent` followed a fault, or the
+            session ended first.
         response:
           type: object
           description: |

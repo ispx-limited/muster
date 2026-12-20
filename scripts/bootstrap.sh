@@ -15,9 +15,11 @@ go version
 
 log "installing dependencies"
 go mod download
+(cd cmd/muster && go mod download)
 
 log "verifying"
 go vet ./...
 go test ./...
+(cd cmd/muster && go vet ./... && go test ./...)
 
 log "bootstrap complete"
