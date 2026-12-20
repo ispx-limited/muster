@@ -40,8 +40,12 @@ func (c *Controller[A]) serveWebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	eid := r.URL.Query().Get("eid")
+	if eid == "" {
+		http.Error(w, "?eid= is required", http.StatusBadRequest)
+		return
+	}
 	if err := endpoint.Validate(eid); err != nil {
-		http.Error(w, "eid must be a TR-369 Endpoint ID", http.StatusBadRequest)
+		http.Error(w, "eid is not TR-369 §2.2 endpoint-id shaped", http.StatusBadRequest)
 		return
 	}
 	source := c.proxies.ClientIP(r.RemoteAddr, r.Header.Get("X-Forwarded-For"))
@@ -52,7 +56,11 @@ func (c *Controller[A]) serveWebSocket(w http.ResponseWriter, r *http.Request) {
 		admission, err = c.cfg.Auth.AuthenticateAgent(r, eid)
 		switch {
 		case err == nil:
-		case errors.Is(err, ErrAgentUnavailable):
+		case errors.Is(err, ErrNoCredentialPresented):
+			w.Header().Set("WWW-Authenticate", `Basic realm="usp"`)
+			http.Error(w, "Authorization: Basic required", http.StatusUnauthorized)
+			return
+		case errors.Is(err, ErrAgentUnavailable) && !c.cfg.QuietRefusals:
 			c.cfg.Logger.Error("usp: agent authentication unavailable", "err", err)
 			http.Error(w, "service unavailable", http.StatusServiceUnavailable)
 			return
@@ -60,7 +68,9 @@ func (c *Controller[A]) serveWebSocket(w http.ResponseWriter, r *http.Request) {
 			if c.cfg.Sink != nil {
 				c.cfg.Sink.Emit(nil, AuthFailed{EndpointID: eid, SourceAddress: source, Reason: err})
 			}
-			w.Header().Set("WWW-Authenticate", `Basic realm="usp"`)
+			if !c.cfg.QuietRefusals {
+				w.Header().Set("WWW-Authenticate", `Basic realm="usp"`)
+			}
 			http.Error(w, "authentication failed", http.StatusUnauthorized)
 			return
 		}

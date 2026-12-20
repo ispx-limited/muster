@@ -67,6 +67,31 @@ type Config[A any] struct {
 	PingPeriod      time.Duration
 	WriteWait       time.Duration
 	MaxMessageBytes int64
+
+	// AckNotify decides whether a Notify that asks for a response gets
+	// one. Returning false leaves it unacknowledged, so the agent sends
+	// it again, as a host does when it could not take the notification
+	// in. Nil acknowledges every one.
+	AckNotify func(a *Agent[A], n Notified) bool
+
+	// Each of these is off by default, and is how Herder behaves.
+
+	// AcceptAnyToID handles a Record whatever its to_id. By default one
+	// addressed to anyone but this controller is dropped.
+	AcceptAnyToID bool
+	// KeepOpenOnDisconnect leaves the transport open when the agent sends
+	// a Disconnect record, reporting it only. By default the Link closes.
+	KeepOpenOnDisconnect bool
+	// AnswerOnAnyLink matches a response to its request by msg_id alone,
+	// whichever of the agent's connections it arrives on, and keeps a
+	// request waiting when the connection it went out on closes. By
+	// default only that connection may answer, and its closing fails the
+	// request.
+	AnswerOnAnyLink bool
+	// QuietRefusals answers an agent whose credential is wrong, or cannot
+	// be read, with a 401 and no challenge. By default a wrong credential
+	// is challenged and an unreadable one is a 503.
+	QuietRefusals bool
 }
 
 // Controller is a USP controller: agents connect to it, it sends them
@@ -164,23 +189,12 @@ func (c *Controller[A]) Close() {
 // Request sends req to the agent and returns its response. An Error
 // message from the agent is returned as *Error.
 func (c *Controller[A]) Request(ctx context.Context, endpointID string, req *uspmsg.Request) (*uspmsg.Response, error) {
-	msgType, err := requestType(req)
-	if err != nil {
-		return nil, err
-	}
-	c.mu.Lock()
-	a := c.agents[endpointID]
-	c.mu.Unlock()
-	if a == nil {
-		return nil, ErrNotConnected
-	}
+	return c.RequestID(ctx, endpointID, newMsgID(), req)
+}
 
-	msgID := newMsgID()
-	msg := &uspmsg.Msg{
-		Header: &uspmsg.Header{MsgId: msgID, MsgType: msgType},
-		Body:   &uspmsg.Body{MsgBody: &uspmsg.Body_Request{Request: req}},
-	}
-	record, err := codec.EncodeWrapped(msg, c.cfg.EndpointID, endpointID)
+// RequestID is Request with the msg_id chosen by the caller.
+func (c *Controller[A]) RequestID(ctx context.Context, endpointID, msgID string, req *uspmsg.Request) (*uspmsg.Response, error) {
+	a, record, err := c.prepare(endpointID, msgID, req)
 	if err != nil {
 		return nil, err
 	}
@@ -199,6 +213,10 @@ func (c *Controller[A]) Request(ctx context.Context, endpointID string, req *usp
 		return nil, err
 	}
 
+	closed := a.closed
+	if c.cfg.AnswerOnAnyLink {
+		closed = nil
+	}
 	select {
 	case resp := <-w.reply:
 		if resp == nil {
@@ -208,11 +226,45 @@ func (c *Controller[A]) Request(ctx context.Context, endpointID string, req *usp
 			return nil, &Error{Code: e.GetErrCode(), Message: e.GetErrMsg(), ParamErrs: e.GetParamErrs()}
 		}
 		return resp.GetBody().GetResponse(), nil
-	case <-a.closed:
+	case <-closed:
 		return nil, ErrDisconnected
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
+}
+
+// Send sends req under msgID and does not wait. Its response arrives as
+// a ResponseUnmatched event carrying the message, for a host that
+// matches responses to requests itself, across processes.
+func (c *Controller[A]) Send(endpointID, msgID string, req *uspmsg.Request) error {
+	a, record, err := c.prepare(endpointID, msgID, req)
+	if err != nil {
+		return err
+	}
+	return a.deliver(record)
+}
+
+// prepare finds the agent's Link and encodes req for it.
+func (c *Controller[A]) prepare(endpointID, msgID string, req *uspmsg.Request) (*Link[A], []byte, error) {
+	msgType, err := requestType(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	c.mu.Lock()
+	a := c.agents[endpointID]
+	c.mu.Unlock()
+	if a == nil {
+		return nil, nil, ErrNotConnected
+	}
+	msg := &uspmsg.Msg{
+		Header: &uspmsg.Header{MsgId: msgID, MsgType: msgType},
+		Body:   &uspmsg.Body{MsgBody: &uspmsg.Body_Request{Request: req}},
+	}
+	record, err := codec.EncodeWrapped(msg, c.cfg.EndpointID, endpointID)
+	if err != nil {
+		return nil, nil, err
+	}
+	return a, record, nil
 }
 
 // requestType is the header type for a request a controller may send.
@@ -253,12 +305,16 @@ func (c *Controller[A]) receive(a *Link[A], data []byte) {
 		c.cfg.Logger.Warn("usp: record from_id does not match the connection", "endpoint_id", a.agent.EndpointID, "from_id", rec.GetFromId())
 		return
 	}
-	if rec.GetToId() != c.cfg.EndpointID {
+	if rec.GetToId() != c.cfg.EndpointID && !c.cfg.AcceptAnyToID {
 		c.cfg.Logger.Warn("usp: record addressed to another endpoint", "endpoint_id", a.agent.EndpointID, "to_id", rec.GetToId())
 		return
 	}
 	// An agent going away on purpose says so (TR-369 R-MTP.5).
 	if rec.GetDisconnect() != nil {
+		if c.cfg.KeepOpenOnDisconnect {
+			c.emit(a, AgentDisconnected{Reason: "agent sent a Disconnect record"})
+			return
+		}
 		a.Close("agent disconnected")
 		return
 	}
@@ -277,8 +333,9 @@ func (c *Controller[A]) receive(a *Link[A], data []byte) {
 		c.deliver(a, msg)
 	case body.GetRequest().GetNotify() != nil:
 		n := body.GetRequest().GetNotify()
-		c.emit(a, Notified{MsgID: msg.GetHeader().GetMsgId(), Notify: n})
-		if n.GetSendResp() {
+		ev := Notified{MsgID: msg.GetHeader().GetMsgId(), Notify: n}
+		c.emit(a, ev)
+		if n.GetSendResp() && (c.cfg.AckNotify == nil || c.cfg.AckNotify(&a.agent, ev)) {
 			c.reply(a, msg.GetHeader().GetMsgId(), uspmsg.Header_NOTIFY_RESP, &uspmsg.Response{
 				RespType: &uspmsg.Response_NotifyResp{NotifyResp: &uspmsg.NotifyResp{SubscriptionId: n.GetSubscriptionId()}},
 			})
@@ -296,7 +353,7 @@ func (c *Controller[A]) deliver(a *Link[A], msg *uspmsg.Msg) {
 	id := msg.GetHeader().GetMsgId()
 	c.mu.Lock()
 	w := c.pending[id]
-	if w != nil && w.conn != any(a) {
+	if w != nil && w.conn != any(a) && !c.cfg.AnswerOnAnyLink {
 		// Only the connection a request went out on may answer it.
 		w = nil
 	}
@@ -305,7 +362,7 @@ func (c *Controller[A]) deliver(a *Link[A], msg *uspmsg.Msg) {
 	}
 	c.mu.Unlock()
 	if w == nil {
-		c.emit(a, ResponseUnmatched{MsgID: id, MsgType: msg.GetHeader().GetMsgType().String()})
+		c.emit(a, ResponseUnmatched{MsgID: id, MsgType: msg.GetHeader().GetMsgType().String(), Msg: msg})
 		return
 	}
 	w.reply <- msg

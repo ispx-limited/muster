@@ -135,3 +135,41 @@ func TestThrottledConnectionRequest(t *testing.T) {
 		}
 	}
 }
+
+func TestConnectionRequestTriesEachCredential(t *testing.T) {
+	cpe := digestCPE(t, "00259E-ABC123", "new-secret")
+	defer cpe.Close()
+	cr, _ := NewConnectionRequester(time.Second, "127.0.0.0/8")
+	got := cr.RequestWith(context.Background(), cpe.URL, []ConnectionRequestCredential{
+		{Username: "00259E-ABC123", Password: "old-secret"},
+		{Username: "00259E-ABC123", Password: "new-secret"},
+	})
+	if got.Status != ConnectionRequestAccepted || got.Credential != 1 {
+		t.Errorf("rotation: %+v", got)
+	}
+	got = cr.RequestWith(context.Background(), cpe.URL, []ConnectionRequestCredential{{Username: "x", Password: "y"}, {Username: "x", Password: "z"}})
+	if got.Status != ConnectionRequestRefused || got.Credential != -1 {
+		t.Errorf("none accepted: %+v", got)
+	}
+}
+
+// DigestOnly answers as Herder does: the first challenge only, Digest
+// only.
+func TestDigestOnly(t *testing.T) {
+	basicOnly := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, _, ok := r.BasicAuth(); ok {
+			return
+		}
+		w.Header().Set("WWW-Authenticate", `Basic realm="cpe"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer basicOnly.Close()
+	cr, _ := NewConnectionRequester(time.Second, "127.0.0.0/8")
+	if got := cr.Request(context.Background(), basicOnly.URL, "u", "p"); got.Status != ConnectionRequestAccepted {
+		t.Errorf("default answers Basic: %+v", got)
+	}
+	cr.DigestOnly = true
+	if got := cr.Request(context.Background(), basicOnly.URL, "u", "p"); got.Status != ConnectionRequestRefused {
+		t.Errorf("DigestOnly answered Basic: %+v", got)
+	}
+}

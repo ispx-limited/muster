@@ -153,6 +153,13 @@ from a USP Service is accepted for every path.
 A Record is accepted only when its `from_id` is the agent its transport
 admitted and its `to_id` is this controller.
 
+A host that matches responses itself, across processes, sends with
+`Send` and reads each response from `ResponseUnmatched`; `RequestID`
+chooses the `msg_id`; `AckNotify` can leave a Notify unacknowledged so
+the agent sends it again. `AcceptAnyToID`, `KeepOpenOnDisconnect`,
+`AnswerOnAnyLink` and `QuietRefusals` behave as Herder does, and are
+off by default.
+
 USP has no queue here. An agent that is not reachable cannot be sent a
 request, and the caller is told so.
 

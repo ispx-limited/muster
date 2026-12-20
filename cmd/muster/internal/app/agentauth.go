@@ -44,7 +44,10 @@ func (a AgentAuth) AuthenticateAgent(r *http.Request, endpointID string) (string
 	}
 	if c.Password != "" {
 		_, presented, ok := r.BasicAuth()
-		if !ok || subtle.ConstantTimeCompare([]byte(presented), []byte(c.Password)) != 1 {
+		if !ok {
+			return "", usp.ErrNoCredentialPresented
+		}
+		if subtle.ConstantTimeCompare([]byte(presented), []byte(c.Password)) != 1 {
 			return "", fmt.Errorf("%w: password mismatch for %s", usp.ErrAgentRefused, endpointID)
 		}
 	}

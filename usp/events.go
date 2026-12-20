@@ -49,6 +49,9 @@ func (Notified) Type() string { return "muster.usp.notify" }
 type ResponseUnmatched struct {
 	MsgID   string
 	MsgType string
+	// Msg is the response itself, for a host that sent the request with
+	// Send.
+	Msg *uspmsg.Msg
 }
 
 // Type implements Event.

@@ -44,7 +44,17 @@ type ConnectionRequestResult struct {
 	// RetryAfter is when a throttled CPE asked to be asked again, from
 	// its Retry-After, between a second and a minute.
 	RetryAfter time.Duration
+	// Credential is the index of the credential the CPE accepted, or -1
+	// when it asked for none or accepted none.
+	Credential int
 	Err        error
+}
+
+// ConnectionRequestCredential is one user name and password a CPE may
+// expect on a connection request.
+type ConnectionRequestCredential struct {
+	Username string
+	Password string
 }
 
 // ConnectionRequester asks a CPE to open a session now, with an HTTP GET
@@ -56,6 +66,12 @@ type ConnectionRequestResult struct {
 // (checked against the address dialled), and follows no redirect.
 type ConnectionRequester struct {
 	client *http.Client
+
+	// DigestOnly answers only a Digest challenge, read from the first
+	// WWW-Authenticate header, as Herder does. By default every header is
+	// read, Digest is preferred, and Basic is answered when it is all the
+	// CPE offers.
+	DigestOnly bool
 }
 
 // NewConnectionRequester returns a requester whose requests each take
@@ -72,18 +88,26 @@ func NewConnectionRequester(timeout time.Duration, allow ...string) (*Connection
 	return &ConnectionRequester{client: policy.Client(timeout)}, nil
 }
 
-// Request sends a connection request to rawURL.
+// Request sends a connection request to rawURL with one credential.
 func (c *ConnectionRequester) Request(ctx context.Context, rawURL, username, password string) ConnectionRequestResult {
+	return c.RequestWith(ctx, rawURL, []ConnectionRequestCredential{{Username: username, Password: password}})
+}
+
+// RequestWith sends a connection request to rawURL, answering the CPE's
+// challenge with each credential in turn until one is accepted, as for
+// a CPE whose credential is being rotated. Each retry answers the
+// challenge the CPE sent with its last refusal.
+func (c *ConnectionRequester) RequestWith(ctx context.Context, rawURL string, creds []ConnectionRequestCredential) ConnectionRequestResult {
 	start := time.Now()
-	result := c.request(ctx, rawURL, username, password)
+	result := c.request(ctx, rawURL, creds)
 	result.Duration = time.Since(start)
 	return result
 }
 
-func (c *ConnectionRequester) request(ctx context.Context, rawURL, username, password string) ConnectionRequestResult {
+func (c *ConnectionRequester) request(ctx context.Context, rawURL string, creds []ConnectionRequestCredential) ConnectionRequestResult {
 	u, err := url.Parse(rawURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return ConnectionRequestResult{Status: ConnectionRequestRefused, Err: fmt.Errorf("cwmp: connection request URL %q is not an http or https URL", rawURL)}
+		return ConnectionRequestResult{Status: ConnectionRequestRefused, Credential: -1, Err: fmt.Errorf("cwmp: connection request URL %q is not an http or https URL", rawURL)}
 	}
 
 	resp, err := c.get(ctx, rawURL, "")
@@ -91,30 +115,43 @@ func (c *ConnectionRequester) request(ctx context.Context, rawURL, username, pas
 		return transportFailure(err)
 	}
 	if accepted(resp.StatusCode) {
-		return ConnectionRequestResult{Status: ConnectionRequestAccepted, HTTPStatus: resp.StatusCode}
+		return ConnectionRequestResult{Status: ConnectionRequestAccepted, HTTPStatus: resp.StatusCode, Credential: -1}
 	}
 	if resp.StatusCode == http.StatusServiceUnavailable {
 		return throttled(resp)
 	}
 	if resp.StatusCode != http.StatusUnauthorized {
-		return ConnectionRequestResult{Status: ConnectionRequestRefused, HTTPStatus: resp.StatusCode, Err: fmt.Errorf("cwmp: connection request answered %d", resp.StatusCode)}
+		return ConnectionRequestResult{Status: ConnectionRequestRefused, HTTPStatus: resp.StatusCode, Credential: -1, Err: fmt.Errorf("cwmp: connection request answered %d", resp.StatusCode)}
+	}
+	if len(creds) == 0 {
+		creds = []ConnectionRequestCredential{{}}
 	}
 
-	authorization, err := answerChallenge(resp.Header.Values("WWW-Authenticate"), username, password, u.RequestURI())
-	if err != nil {
-		return ConnectionRequestResult{Status: ConnectionRequestRefused, HTTPStatus: resp.StatusCode, Err: err}
+	challenges := resp.Header.Values("WWW-Authenticate")
+	for i, cred := range creds {
+		authorization, err := c.answerChallenge(challenges, cred, u.RequestURI())
+		if err != nil {
+			return ConnectionRequestResult{Status: ConnectionRequestRefused, HTTPStatus: http.StatusUnauthorized, Credential: -1, Err: err}
+		}
+		resp, err = c.get(ctx, rawURL, authorization)
+		if err != nil {
+			return transportFailure(err)
+		}
+		if accepted(resp.StatusCode) {
+			return ConnectionRequestResult{Status: ConnectionRequestAccepted, HTTPStatus: resp.StatusCode, Credential: i}
+		}
+		if resp.StatusCode == http.StatusServiceUnavailable {
+			return throttled(resp)
+		}
+		if resp.StatusCode != http.StatusUnauthorized {
+			return ConnectionRequestResult{Status: ConnectionRequestRefused, HTTPStatus: resp.StatusCode, Credential: -1, Err: fmt.Errorf("cwmp: connection request answered %d after authenticating", resp.StatusCode)}
+		}
+		if next := resp.Header.Values("WWW-Authenticate"); len(next) > 0 {
+			challenges = next
+		}
 	}
-	resp, err = c.get(ctx, rawURL, authorization)
-	if err != nil {
-		return transportFailure(err)
-	}
-	if accepted(resp.StatusCode) {
-		return ConnectionRequestResult{Status: ConnectionRequestAccepted, HTTPStatus: resp.StatusCode}
-	}
-	if resp.StatusCode == http.StatusServiceUnavailable {
-		return throttled(resp)
-	}
-	return ConnectionRequestResult{Status: ConnectionRequestRefused, HTTPStatus: resp.StatusCode, Err: fmt.Errorf("cwmp: connection request answered %d after authenticating", resp.StatusCode)}
+	return ConnectionRequestResult{Status: ConnectionRequestRefused, HTTPStatus: http.StatusUnauthorized, Credential: -1,
+		Err: fmt.Errorf("cwmp: the CPE accepted none of the %d credentials", len(creds))}
 }
 
 // get returns the response with its body drained and closed, so the
@@ -137,25 +174,31 @@ func (c *ConnectionRequester) get(ctx context.Context, rawURL, authorization str
 }
 
 // answerChallenge prefers Digest, which TR-069 requires a CPE to
-// support, over Basic.
-func answerChallenge(challenges []string, username, password, requestURI string) (string, error) {
+// support, over Basic. With DigestOnly, only the first challenge is
+// read and it must be Digest.
+func (c *ConnectionRequester) answerChallenge(challenges []string, cred ConnectionRequestCredential, requestURI string) (string, error) {
+	if c.DigestOnly && len(challenges) > 1 {
+		challenges = challenges[:1]
+	}
 	for _, ch := range challenges {
 		if strings.HasPrefix(ch, "Digest ") {
 			parsed, err := auth.ParseDigestChallenge(ch)
 			if err != nil {
 				return "", fmt.Errorf("cwmp: connection request challenge: %w", err)
 			}
-			return auth.ComputeDigestAuth(parsed, username, password, http.MethodGet, requestURI), nil
+			return auth.ComputeDigestAuth(parsed, cred.Username, cred.Password, http.MethodGet, requestURI), nil
 		}
 	}
-	for _, ch := range challenges {
-		if strings.HasPrefix(ch, "Basic") {
-			req := &http.Request{Header: http.Header{}}
-			req.SetBasicAuth(username, password)
-			return req.Header.Get("Authorization"), nil
+	if !c.DigestOnly {
+		for _, ch := range challenges {
+			if strings.HasPrefix(ch, "Basic") {
+				req := &http.Request{Header: http.Header{}}
+				req.SetBasicAuth(cred.Username, cred.Password)
+				return req.Header.Get("Authorization"), nil
+			}
 		}
 	}
-	return "", errors.New("cwmp: connection request answered 401 without a Digest or Basic challenge")
+	return "", errors.New("cwmp: connection request answered 401 without a challenge this requester answers")
 }
 
 // throttled reads how long a 503 asks the caller to wait, from
@@ -172,7 +215,7 @@ func throttled(resp *http.Response) ConnectionRequestResult {
 	}
 	after = min(max(after, time.Second), time.Minute)
 	return ConnectionRequestResult{
-		Status: ConnectionRequestThrottled, HTTPStatus: resp.StatusCode, RetryAfter: after,
+		Status: ConnectionRequestThrottled, HTTPStatus: resp.StatusCode, RetryAfter: after, Credential: -1,
 		Err: fmt.Errorf("cwmp: the CPE is limiting connection requests; ask again in %s", after),
 	}
 }
@@ -182,7 +225,7 @@ func accepted(code int) bool { return code == http.StatusOK || code == http.Stat
 func transportFailure(err error) ConnectionRequestResult {
 	var netErr net.Error
 	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) {
-		return ConnectionRequestResult{Status: ConnectionRequestTimeout, Err: err}
+		return ConnectionRequestResult{Status: ConnectionRequestTimeout, Credential: -1, Err: err}
 	}
-	return ConnectionRequestResult{Status: ConnectionRequestUnreachable, Err: err}
+	return ConnectionRequestResult{Status: ConnectionRequestUnreachable, Credential: -1, Err: err}
 }

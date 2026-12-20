@@ -13,6 +13,9 @@ var (
 	ErrAgentRefused = errors.New("usp: agent refused")
 	// ErrAgentUnavailable means credentials could not be read.
 	ErrAgentUnavailable = errors.New("usp: agent credentials unavailable")
+	// ErrNoCredentialPresented means the request carried no credential.
+	// It is a refusal, answered with a Basic challenge.
+	ErrNoCredentialPresented = fmt.Errorf("%w: no credential presented", ErrAgentRefused)
 	// ErrNoAgentCredential is what an AgentCredentialStore returns for
 	// an agent it holds nothing for.
 	ErrNoAgentCredential = errors.New("usp: no credential for agent")
@@ -46,7 +49,7 @@ type BasicAuthenticator struct {
 func (b BasicAuthenticator) AuthenticateAgent(r *http.Request, endpointID string) (string, error) {
 	_, presented, ok := r.BasicAuth()
 	if !ok {
-		return "", fmt.Errorf("%w: no Basic credential", ErrAgentRefused)
+		return "", ErrNoCredentialPresented
 	}
 	want, err := b.Store.AgentPassword(r.Context(), endpointID)
 	if errors.Is(err, ErrNoAgentCredential) {
