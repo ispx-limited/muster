@@ -36,6 +36,22 @@ type xmlSPVResponse struct {
 
 // ParseGetParameterValuesResponse parses the inner XML of a GetParameterValuesResponse.
 func ParseGetParameterValuesResponse(innerXML []byte) (*GetParameterValuesResponse, error) {
+	params, err := ParseParameterValues(innerXML, func(name, value, typ string) ParameterValue {
+		return ParameterValue{Name: name, Value: value, Type: typ}
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &GetParameterValuesResponse{Parameters: params}, nil
+}
+
+// ParseParameterValues is ParseGetParameterValuesResponse into a host's
+// own parameter type: mk makes one from each value's name, value and
+// xsd type ("xsd:" and the local name for an XML Schema type, as the
+// CPE wrote it otherwise). A host that carries more on a parameter than
+// the wire does reads the response in one pass, rather than copying it
+// out of ParameterValue.
+func ParseParameterValues[T any](innerXML []byte, mk func(name, value, typ string) T) ([]T, error) {
 	wrapped := append([]byte("<GetParameterValuesResponse>"), innerXML...)
 	wrapped = append(wrapped, []byte("</GetParameterValuesResponse>")...)
 
@@ -44,25 +60,17 @@ func ParseGetParameterValuesResponse(innerXML []byte) (*GetParameterValuesRespon
 		return nil, fmt.Errorf("rpc: parse GPV response: %w", err)
 	}
 
-	resp := &GetParameterValuesResponse{
-		Parameters: make([]ParameterValue, len(raw.ParamList.Params)),
-	}
+	out := make([]T, len(raw.ParamList.Params))
 	for i, p := range raw.ParamList.Params {
-		pv := ParameterValue{
-			Name:  p.Name,
-			Value: p.Value.Content,
-		}
-		if p.Value.Type != "" {
-			ns, local := soap.ResolveXSIType(p.Value.Type)
-			if ns == soap.NSXMLSchema {
-				pv.Type = "xsd:" + local
-			} else {
-				pv.Type = p.Value.Type
+		typ := p.Value.Type
+		if typ != "" {
+			if ns, local := soap.ResolveXSIType(typ); ns == soap.NSXMLSchema {
+				typ = "xsd:" + local
 			}
 		}
-		resp.Parameters[i] = pv
+		out[i] = mk(p.Name, p.Value.Content, typ)
 	}
-	return resp, nil
+	return out, nil
 }
 
 // ParseSetParameterValuesResponse parses the inner XML of a SetParameterValuesResponse.

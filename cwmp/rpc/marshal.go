@@ -60,22 +60,33 @@ func MarshalGetParameterValues(cwmpID, cwmpNS string, req *GetParameterValuesReq
 
 // MarshalSetParameterValues produces a SOAP envelope for a SetParameterValues RPC.
 func MarshalSetParameterValues(cwmpID, cwmpNS string, req *SetParameterValuesRequest) ([]byte, error) {
-	params := make([]xmlParameterValueStructOut, len(req.Parameters))
-	for i, p := range req.Parameters {
-		params[i] = xmlParameterValueStructOut{
-			Name: p.Name,
+	return MarshalSetParameterValuesOf(cwmpID, cwmpNS, req.Parameters, func(p *ParameterValue) (string, string, string) {
+		return p.Name, p.Value, p.Type
+	}, req.ParameterKey)
+}
+
+// MarshalSetParameterValuesOf is MarshalSetParameterValues over a host's
+// own parameter type: get reads each one's name, value and xsd type. A
+// host that carries more on a parameter than the wire does marshals its
+// own slice with it, rather than copying it into ParameterValue first.
+func MarshalSetParameterValuesOf[T any](cwmpID, cwmpNS string, params []T, get func(*T) (name, value, typ string), parameterKey string) ([]byte, error) {
+	out := make([]xmlParameterValueStructOut, len(params))
+	for i := range params {
+		name, value, typ := get(&params[i])
+		out[i] = xmlParameterValueStructOut{
+			Name: name,
 			Value: xmlValueOut{
-				Type:  p.Type,
-				Value: p.Value,
+				Type:  typ,
+				Value: value,
 			},
 		}
 	}
 	body := xmlSetParameterValues{
 		ParamList: xmlParameterValueStructList{
-			ArrayType: fmt.Sprintf("cwmp:ParameterValueStruct[%d]", len(req.Parameters)),
-			Params:    params,
+			ArrayType: fmt.Sprintf("cwmp:ParameterValueStruct[%d]", len(params)),
+			Params:    out,
 		},
-		ParameterKey: req.ParameterKey,
+		ParameterKey: parameterKey,
 	}
 	return soap.MarshalEnvelope(cwmpID, cwmpNS, body)
 }
