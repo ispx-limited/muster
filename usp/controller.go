@@ -138,6 +138,16 @@ func (c *Controller[A]) Agents() []Agent[A] {
 	return out
 }
 
+// Disconnect closes the agent's current transport, if it has one.
+func (c *Controller[A]) Disconnect(endpointID, reason string) {
+	c.mu.Lock()
+	a := c.agents[endpointID]
+	c.mu.Unlock()
+	if a != nil {
+		a.Close(reason)
+	}
+}
+
 // Close disconnects every agent.
 func (c *Controller[A]) Close() {
 	c.mu.Lock()

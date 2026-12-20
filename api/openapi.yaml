@@ -1010,9 +1010,7 @@ components:
 
     UspResult:
       type: object
-      required: [msg_id]
       properties:
-        msg_id: { type: string }
         response:
           type: object
           description: A USP `Response` in the protobuf JSON mapping.

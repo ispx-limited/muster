@@ -139,9 +139,15 @@ func TestSessionWithOneRPC(t *testing.T) {
 	h, srv := serve(t, Config[struct{}]{Driver: driver, Sink: rec})
 	c := newCPE(t, srv.URL)
 
+	if h.InSession("00259E-Router-ABC123") {
+		t.Fatal("in session before any Inform")
+	}
 	code, body := c.post(informBody("ABC123"))
 	if code != 200 || !strings.Contains(body, "InformResponse") {
 		t.Fatalf("Inform: %d %s", code, body)
+	}
+	if !h.InSession("00259E-Router-ABC123") {
+		t.Error("not in session after the Inform")
 	}
 
 	code, body = c.post("")
@@ -161,6 +167,9 @@ func TestSessionWithOneRPC(t *testing.T) {
 		t.Fatalf("driver got %+v, %v", got, driveErr)
 	}
 	waitFor(t, "session to close", func() bool { return h.Sessions() == 0 })
+	if h.InSession("00259E-Router-ABC123") {
+		t.Error("still in session after the 204")
+	}
 	if want := "muster.cwmp.session.started,muster.cwmp.session.completed"; strings.Join(rec.types(), ",") != want {
 		t.Errorf("events %v, want %s", rec.types(), want)
 	}

@@ -128,6 +128,15 @@ func (h *Handler[A]) Sessions() int {
 	return len(h.sessions)
 }
 
+// InSession reports whether the device with this ID (inform.DeviceID.ID)
+// has a session open now.
+func (h *Handler[A]) InSession(deviceID string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	_, ok := h.byDevice[deviceID]
+	return ok
+}
+
 // Shutdown ends every open session. It does not wait for drivers.
 func (h *Handler[A]) Shutdown() {
 	h.mu.Lock()

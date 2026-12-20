@@ -59,6 +59,19 @@ func TestHostTransport(t *testing.T) {
 	link.Receive([]byte("ignored once closed"))
 }
 
+func TestDisconnect(t *testing.T) {
+	rec := &recorder{}
+	c, _ := New(Config[string]{EndpointID: controllerID, Sink: rec})
+	torn := make(chan struct{})
+	c.Connect(Agent[string]{EndpointID: agentID}, func([]byte) error { return nil }, func() { close(torn) })
+	c.Disconnect(agentID, "forgotten")
+	<-torn
+	if d, ok := rec.find("muster.usp.agent.disconnected").(AgentDisconnected); !ok || d.Reason != "forgotten" {
+		t.Errorf("event = %+v", rec.find("muster.usp.agent.disconnected"))
+	}
+	c.Disconnect("os::nobody-1", "nothing to do")
+}
+
 func TestBusyTransportIsAnError(t *testing.T) {
 	c, _ := New(Config[string]{EndpointID: controllerID})
 	c.Connect(Agent[string]{EndpointID: agentID}, func([]byte) error { return ErrBusy }, nil)
