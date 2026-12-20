@@ -48,6 +48,18 @@ type Config[A any] struct {
 	Metrics Metrics
 	Logger  *slog.Logger
 
+	// OnInform runs once the Inform is authenticated and its session
+	// open, before the InformResponse is sent: where a host records the
+	// device, or refuses it. Returning false refuses the Inform: the hook
+	// has written the response itself, and the session is discarded
+	// without an event. Nil accepts every authenticated Inform.
+	OnInform func(w http.ResponseWriter, r *http.Request, s *Session[A]) bool
+	// Relay reaches the instance holding a session this one does not,
+	// for a deployment whose load balancer does not keep a session on one
+	// instance. Nil: a request for a session held elsewhere is treated as
+	// one for a session that is gone.
+	Relay Relay
+
 	// MaxBodySize bounds a request body. Default 4 MiB: an Arris
 	// NVG578LX answers a GetParameterValues of its WLANConfiguration
 	// table with 380 KiB.
@@ -105,7 +117,7 @@ func New[A any](cfg Config[A]) (*Handler[A], error) {
 		return nil, errors.New("cwmp: no driver")
 	}
 	if cfg.Metrics == nil {
-		cfg.Metrics = noMetrics{}
+		cfg.Metrics = NopMetrics{}
 	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.New(slog.DiscardHandler)
@@ -172,6 +184,19 @@ func (h *Handler[A]) Drain(ctx context.Context) {
 	}
 }
 
+// SessionStartedElsewhere ends this instance's session for deviceID,
+// unless it is sessionID. A host whose Relay hears that a device opened
+// a session on another instance calls it: a CPE runs one session at a
+// time, so the earlier one is over.
+func (h *Handler[A]) SessionStartedElsewhere(deviceID, sessionID string) {
+	h.mu.Lock()
+	s := h.byDevice[deviceID]
+	h.mu.Unlock()
+	if s != nil && s.id != sessionID {
+		s.end(ErrSuperseded)
+	}
+}
+
 // Shutdown ends every open session. It does not wait for drivers.
 func (h *Handler[A]) Shutdown() {
 	h.mu.Lock()
@@ -233,6 +258,12 @@ func (h *Handler[A]) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if s == nil && hadCookie && h.cfg.Relay != nil && !forwarded(r.Context()) {
+		if h.forward(w, r, body) {
+			return
+		}
+	}
+
 	if len(body) == 0 {
 		h.emptyPost(w, r, s, hadCookie)
 		return
@@ -272,6 +303,7 @@ func (h *Handler[A]) request(w http.ResponseWriter, r *http.Request, s *Session[
 			http.Error(w, "inform capacity reached", http.StatusServiceUnavailable)
 			return
 		}
+		h.cfg.Metrics.InformAdmitted()
 		start := time.Now()
 		defer func() {
 			h.cfg.Metrics.InformHeld(time.Since(start))
@@ -284,6 +316,7 @@ func (h *Handler[A]) request(w http.ResponseWriter, r *http.Request, s *Session[
 		if s != nil {
 			s.armCPETimer()
 		}
+		h.emit(s, RequestRejected{Stage: "envelope", Reason: err})
 		http.Error(w, "malformed SOAP envelope", http.StatusBadRequest)
 		return
 	}
@@ -319,6 +352,7 @@ func (h *Handler[A]) request(w http.ResponseWriter, r *http.Request, s *Session[
 func (h *Handler[A]) inform(w http.ResponseWriter, r *http.Request, prev *Session[A], env *soap.Envelope, cwmpID, ns string) {
 	req, err := inform.ParseInform(env.Body.InnerXML)
 	if err != nil {
+		h.emit(prev, RequestRejected{Stage: "inform", Reason: err})
 		h.fault(w, prev, cwmpID, ns, soap.FaultInvalidArguments, "Failed to parse Inform")
 		return
 	}
@@ -358,6 +392,13 @@ func (h *Handler[A]) inform(w http.ResponseWriter, r *http.Request, prev *Sessio
 		return
 	}
 	s := h.open(req, ns, admission, source)
+	if h.cfg.OnInform != nil && !h.cfg.OnInform(w, r, s) {
+		s.discard()
+		return
+	}
+	if h.cfg.Relay != nil {
+		h.cfg.Relay.Started(context.WithoutCancel(r.Context()), req.DeviceID.ID(), s.id)
+	}
 	h.emit(s, SessionStarted{})
 	s.armCPETimer()
 	h.writeSOAP(w, s.id, resp)
@@ -402,6 +443,7 @@ func (h *Handler[A]) cpeRPC(w http.ResponseWriter, s *Session[A], env *soap.Enve
 		} else {
 			resp, err = rpc.MarshalTransferCompleteResponse(cwmpID, ns)
 		}
+		h.cfg.Metrics.TransferReported(tc.FaultCode != 0)
 		h.emit(s, TransferCompleted{Autonomous: autonomous, TransferComplete: *tc})
 	case "DUStateChangeComplete", "AutonomousDUStateChangeComplete":
 		du, perr := rpc.ParseDUStateChangeComplete(env.Body.InnerXML)
@@ -499,6 +541,7 @@ func (h *Handler[A]) emptyPost(w http.ResponseWriter, r *http.Request, s *Sessio
 func (h *Handler[A]) answer(w http.ResponseWriter, r *http.Request, s *Session[A], body []byte) {
 	env, err := soap.Parse(body)
 	if err != nil {
+		h.emit(s, RequestRejected{Stage: "answer", Reason: err})
 		s.end(errors.New("cwmp: malformed RPC response"))
 		http.Error(w, "malformed SOAP envelope", http.StatusBadRequest)
 		return

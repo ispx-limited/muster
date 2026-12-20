@@ -77,6 +77,7 @@ as TR-069 describes for the device's user name.
 | `muster.cwmp.download.requested` | The device sent `RequestDownload` | `session_id`, `file_type`, `file_type_args` |
 | `muster.cwmp.connection_request.completed` | A connection request was attempted | `status`, `duration_ms`, `error` |
 | `muster.cwmp.session.completed` | The session ended normally | `session_id`, `duration_ms`, `requests_sent`, `faults` |
+| `muster.cwmp.request.rejected` | A request could not be read: SOAP that does not parse (`envelope`), an Inform that does not (`inform`), or an answer to an RPC that does not (`answer`) | `session_id` when there is one, `stage`, `reason` |
 | `muster.cwmp.session.failed` | The session ended any other way | `session_id`, `duration_ms`, `requests_sent`, `faults`, `reason` |
 
 `device` is `oui`, `serial_number`, `product_class` and `manufacturer`

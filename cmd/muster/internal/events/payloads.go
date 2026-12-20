@@ -95,6 +95,10 @@ func CWMP[A any](b *Bus, s *cwmp.Session[A], e cwmp.Event) {
 			"session_id": s.ID(), "duration_ms": ev.Duration.Milliseconds(), "requests_sent": ev.RequestsSent, "faults": ev.Faults,
 			"reason": ev.Reason.Error(),
 		})
+	case cwmp.RequestRejected:
+		b.Publish(ev.Type(), subject, map[string]any{
+			"session_id": sessionID, "stage": ev.Stage, "reason": ev.Reason.Error(),
+		})
 	case cwmp.AuthFailed:
 		b.Publish(ev.Type(), "", map[string]any{
 			"protocol": "cwmp", "source_address": ev.SourceAddress, "claimed_identity": ev.Device.ID(), "reason": ev.Reason.Error(),

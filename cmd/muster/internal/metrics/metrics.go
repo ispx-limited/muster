@@ -17,6 +17,7 @@ import (
 
 // CWMP counts what the session engine does. It implements cwmp.Metrics.
 type CWMP struct {
+	cwmp.NopMetrics
 	informsShed      atomic.Uint64
 	informsAdmitted  atomic.Uint64
 	sessionsDone     atomic.Uint64
@@ -28,8 +29,8 @@ type CWMP struct {
 // InformShed implements cwmp.Metrics.
 func (m *CWMP) InformShed() { m.informsShed.Add(1) }
 
-// InformHeld implements cwmp.Metrics.
-func (m *CWMP) InformHeld(time.Duration) { m.informsAdmitted.Add(1) }
+// InformAdmitted implements cwmp.Metrics.
+func (m *CWMP) InformAdmitted() { m.informsAdmitted.Add(1) }
 
 // SessionEnded implements cwmp.Metrics.
 func (m *CWMP) SessionEnded(d time.Duration, err error) {

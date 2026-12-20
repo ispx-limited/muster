@@ -230,6 +230,20 @@ server shuts down. A panicking driver ends its own session only. `Do`
 is not safe for concurrent use: a CWMP session carries one request at
 a time.
 
+A host with more to do than drive sessions has these, each optional,
+all unused by the binary:
+
+- `Config.OnInform` runs once the Inform is authenticated and before it
+  is answered, where a host records the device or refuses it with a
+  response of its own.
+- `Config.Relay` forwards a request for a session held by another
+  instance, and announces a new session so another instance ends the
+  device's earlier one, for a load balancer that does not keep a session
+  on one instance.
+- `Session.DoID` sends an RPC under a `cwmp:ID` the host chooses.
+- `Config.AcceptOutsideSession` and `Config.ContinueOnEmptyAnswer`
+  accept what a stricter ACS refuses, as Herder does.
+
 Compound operations are the driver's to build. Adding an object and then
 setting its parameters is two calls to `Do`, with the driver deciding
 what to do if the second one faults.

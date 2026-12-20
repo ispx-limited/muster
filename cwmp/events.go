@@ -82,6 +82,18 @@ type SessionFailed struct {
 // Type implements Event.
 func (SessionFailed) Type() string { return "muster.cwmp.session.failed" }
 
+// RequestRejected: a request could not be read. Stage is "envelope"
+// for SOAP that does not parse, "inform" for an Inform that does not, and
+// "answer" for a CPE's answer to an RPC that does not. The session, when
+// there is one, is the event's.
+type RequestRejected struct {
+	Stage  string
+	Reason error
+}
+
+// Type implements Event.
+func (RequestRejected) Type() string { return "muster.cwmp.request.rejected" }
+
 // AuthFailed: a CPE presented a credential that did not admit it.
 type AuthFailed struct {
 	Device        inform.DeviceID

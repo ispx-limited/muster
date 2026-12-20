@@ -6,21 +6,34 @@ import (
 )
 
 // Metrics observes the engine. Every method is called on the path of a
-// CPE's request and must not block.
+// CPE's request and must not block. Embed NopMetrics to implement only
+// some.
 type Metrics interface {
+	// InformAdmitted: an Inform took an admission slot.
+	InformAdmitted()
 	// InformShed: an Inform was refused for capacity.
 	InformShed()
-	// InformHeld: an admitted Inform held its slot for d.
+	// InformHeld: an admitted Inform held its slot for d, and gave it up.
 	InformHeld(d time.Duration)
+	// RPCAnswered: the CPE answered an RPC the driver sent, with a fault
+	// or without.
+	RPCAnswered(method string, fault bool)
+	// TransferReported: the CPE sent a TransferComplete, with a fault or
+	// without.
+	TransferReported(fault bool)
 	// SessionEnded: a session lasted d. err is nil when it completed.
 	SessionEnded(d time.Duration, err error)
 }
 
-type noMetrics struct{}
+// NopMetrics observes nothing.
+type NopMetrics struct{}
 
-func (noMetrics) InformShed()                       {}
-func (noMetrics) InformHeld(time.Duration)          {}
-func (noMetrics) SessionEnded(time.Duration, error) {}
+func (NopMetrics) InformAdmitted()                   {}
+func (NopMetrics) InformShed()                       {}
+func (NopMetrics) InformHeld(time.Duration)          {}
+func (NopMetrics) RPCAnswered(string, bool)          {}
+func (NopMetrics) TransferReported(bool)             {}
+func (NopMetrics) SessionEnded(time.Duration, error) {}
 
 // informSniff and bootstrapSniff decide admission before the body is
 // parsed: shedding must cost less than serving, so a refused Inform

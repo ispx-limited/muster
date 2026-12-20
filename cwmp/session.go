@@ -25,6 +25,7 @@ var (
 	ErrHoldTimeout = errors.New("cwmp: the driver neither sent an RPC nor returned in time")
 	ErrSuperseded  = errors.New("cwmp: the CPE opened a new session")
 	ErrShutdown    = errors.New("cwmp: the server is shutting down")
+	ErrRefused     = errors.New("cwmp: the host refused the Inform")
 
 	// ErrNoAnswer is returned by Do when the CPE sent an empty POST
 	// instead of answering, with ContinueOnEmptyAnswer set. The session
@@ -174,7 +175,12 @@ func (s *Session[A]) Do(ctx context.Context, req rpc.Request) (*Response, error)
 	s.seq++
 	cwmpID := strconv.FormatUint(s.seq, 10)
 	s.mu.Unlock()
+	return s.DoID(ctx, cwmpID, req)
+}
 
+// DoID is Do with the cwmp:ID the RPC is sent under chosen by the
+// caller, for a host that numbers a session's RPCs itself.
+func (s *Session[A]) DoID(ctx context.Context, cwmpID string, req rpc.Request) (*Response, error) {
 	envelope, err := req.Marshal(cwmpID, s.ns)
 	if err != nil {
 		return nil, fmt.Errorf("cwmp: marshal %s: %w", req.Method(), err)
@@ -210,6 +216,7 @@ func (s *Session[A]) Do(ctx context.Context, req rpc.Request) (*Response, error)
 	if r.env == nil {
 		return nil, ErrNoAnswer
 	}
+	s.h.cfg.Metrics.RPCAnswered(req.Method(), r.env.Body.Method == "Fault")
 	if r.env.Body.Method == "Fault" {
 		f := &Fault{Method: req.Method()}
 		if cpe, err := soap.ParseFault(r.env.Body.InnerXML); err == nil {
@@ -259,6 +266,16 @@ func (s *Session[A]) end(err error) {
 		} else {
 			s.h.emit(s, SessionFailed{Duration: d, RequestsSent: sent, Faults: faults, Reason: err})
 		}
+	})
+}
+
+// discard closes a session that was never accepted, without an event.
+func (s *Session[A]) discard() {
+	s.endOnce.Do(func() {
+		s.endErr = ErrRefused
+		close(s.ended)
+		s.cancel()
+		s.h.forget(s)
 	})
 }
 
