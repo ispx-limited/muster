@@ -6,7 +6,6 @@ package main
 import (
 	"context"
 	"crypto/rand"
-	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -25,6 +24,7 @@ import (
 	"github.com/ispx-limited/muster/cmd/muster/internal/events"
 	"github.com/ispx-limited/muster/cmd/muster/internal/listen"
 	"github.com/ispx-limited/muster/cmd/muster/internal/metrics"
+	"github.com/ispx-limited/muster/cmd/muster/internal/mqtt"
 	"github.com/ispx-limited/muster/cmd/muster/internal/store"
 	"github.com/ispx-limited/muster/cwmp"
 	"github.com/ispx-limited/muster/cwmp/auth"
@@ -66,9 +66,6 @@ func newLogger(level string) *slog.Logger {
 }
 
 func run(cfg *config.Config, logger *slog.Logger) error {
-	if len(cfg.USP.MQTT) > 0 {
-		return errors.New("usp.mqtt is not available in this version")
-	}
 	key, err := cfg.StoreKey()
 	if err != nil {
 		return err
@@ -173,6 +170,18 @@ func run(cfg *config.Config, logger *slog.Logger) error {
 			return fmt.Errorf("output %s: %w", o.Name, err)
 		}
 		a.Bus.AddOutput(o.Name, out, o.Types, o.Buffer)
+	}
+
+	for _, m := range cfg.USP.MQTT {
+		t, err := mqtt.Start(mqtt.Config{
+			URL: m.URL, ClientID: m.ClientID, Username: m.Username, Password: m.Password, CAFile: m.CAFile,
+			ControllerTopic: m.ControllerTopic, AgentTopic: m.AgentTopic,
+		}, a.USP, logger)
+		if err != nil {
+			return fmt.Errorf("usp mqtt %s: %w", m.URL, err)
+		}
+		defer t.Close()
+		logger.Info("connected", "what", "usp-mqtt", "broker", m.URL, "controller_topic", m.ControllerTopic)
 	}
 
 	// A held CWMP request waits for the driver for up to the hold

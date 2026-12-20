@@ -257,6 +257,11 @@ func (c *Controller[A]) receive(a *Link[A], data []byte) {
 		c.cfg.Logger.Warn("usp: record addressed to another endpoint", "endpoint_id", a.agent.EndpointID, "to_id", rec.GetToId())
 		return
 	}
+	// An agent going away on purpose says so (TR-369 R-MTP.5).
+	if rec.GetDisconnect() != nil {
+		a.Close("agent disconnected")
+		return
+	}
 	msg, err := codec.DecodeMessage(rec)
 	if err != nil {
 		// Connect and disconnect records carry no message.

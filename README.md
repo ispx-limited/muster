@@ -39,8 +39,8 @@ Before 1.0, so the API and the events can still change.
 
 - **CWMP:** sessions, every RPC in TR-069, the CPE's own RPCs, Digest and
   Basic, connection requests over HTTP.
-- **USP:** the WebSocket MTP. MQTT is not in the binary yet; a program
-  using the library can carry USP over any transport.
+- **USP:** the WebSocket MTP served, and MQTT 3.1.1 to the operator's
+  broker. A program using the library can carry USP over any transport.
 - **Not supported:** XMPP and STUN connection requests, USP over STOMP,
   USP end-to-end session contexts, the HTTP bulk data collector, Kafka
   and RabbitMQ outputs.

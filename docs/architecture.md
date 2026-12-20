@@ -89,7 +89,7 @@ current ones on another without weakening either.
 | --- | --- | --- |
 | CWMP | HTTP or HTTPS | TLS is optional per listener, with its own minimum version. Client certificates can be required. |
 | USP WebSocket | WS or WSS | The agent connects to muster. |
-| USP MQTT | MQTT client | muster connects to the operator's broker, as a USP Controller does. Not in the binary yet. |
+| USP MQTT | MQTT client | muster connects to the operator's broker, as a USP Controller does. MQTT 3.1.1 with the reply-to topic convention. |
 
 A listener that sits behind a proxy names the proxies it trusts. Only
 then is a forwarded client address believed, from `X-Forwarded-For` or

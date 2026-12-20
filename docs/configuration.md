@@ -75,6 +75,14 @@ usp:
           cert_file: /etc/muster/tls/acs.crt
           key_file: /etc/muster/tls/acs.key
 
+  mqtt:
+    - url: "mqtts://broker.example.net:8883"
+      client_id: muster-1
+      username: muster
+      password: "${MUSTER_MQTT_PASSWORD}"
+      controller_topic: usp/v1/controller
+      agent_topic: "usp/v1/agent/{endpoint_id}"
+
 api:
   address: "127.0.0.1:8080"
   max_wait: 60s
@@ -155,11 +163,23 @@ need the same `nonce_key`, so a challenge from one can be answered to
 another. An empty `methods` admits every CPE, and the binary says so when
 it starts.
 
-**USP.** An agent is admitted by its credential: a password presented
-with HTTP Basic (the user name is ignored, since an Endpoint ID contains
-colons), a SHA-256 certificate fingerprint matched against its TLS client
-certificate, or both. `usp.auth.disabled: true` admits every agent and is
-only for a closed network.
+**USP over WebSocket.** An agent is admitted by its credential: a
+password presented with HTTP Basic (the user name is ignored, since an
+Endpoint ID contains colons), a SHA-256 certificate fingerprint matched
+against its TLS client certificate, or both. `usp.auth.disabled: true`
+admits every agent and is only for a closed network.
+
+**USP over MQTT.** The broker authenticates agents, and muster takes an
+agent's identity from its topic: it subscribes to
+`<controller_topic>/+/#`, and the level after the controller topic is the
+agent's Endpoint ID. Agents publish to `<controller_topic>/<their
+Endpoint ID>`, as the TR-369 reply-to convention lays out. This is only
+sound when the broker's ACL lets each agent publish under its own
+Endpoint ID and nowhere else under the controller topic. A Record whose
+`from_id` does not match the topic is dropped.
+
+An agent that gives no reply-to topic is answered on `agent_topic`, with
+`{endpoint_id}` filled in.
 
 ## Store
 

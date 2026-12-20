@@ -130,13 +130,14 @@ func TestDocumentedExample(t *testing.T) {
 		"MUSTER_NONCE_KEY":              "a nonce key",
 		"MUSTER_STORE_KEY":              strings.Repeat("01", 32),
 		"MUSTER_WEBHOOK_SECRET":         "shh",
+		"MUSTER_MQTT_PASSWORD":          "broker-password",
 		"MUSTER_API_TOKEN_PROVISIONING": "0123456789abcdef",
 		"MUSTER_API_TOKEN_OPERATOR":     "fedcba9876543210",
 	}))
 	if err != nil {
 		t.Fatalf("the documented example does not load: %v", err)
 	}
-	if len(c.CWMP.Listeners) != 4 || len(c.Outputs) != 2 {
+	if len(c.CWMP.Listeners) != 4 || len(c.Outputs) != 2 || len(c.USP.MQTT) != 1 {
 		t.Errorf("example read as %+v", c)
 	}
 }

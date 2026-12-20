@@ -8,6 +8,7 @@ import (
 
 	"github.com/ispx-limited/muster/usp/codec"
 	uspmsg "github.com/ispx-limited/muster/usp/codec/usp"
+	"github.com/ispx-limited/muster/usp/codec/usp_record"
 )
 
 // A transport the host runs: records to the agent land on a channel.
@@ -70,6 +71,25 @@ func TestDisconnect(t *testing.T) {
 		t.Errorf("event = %+v", rec.find("muster.usp.agent.disconnected"))
 	}
 	c.Disconnect("os::nobody-1", "nothing to do")
+}
+
+func TestDisconnectRecordClosesTheLink(t *testing.T) {
+	rec := &recorder{}
+	c, _ := New(Config[string]{EndpointID: controllerID, Sink: rec})
+	link := c.Connect(Agent[string]{EndpointID: agentID}, func([]byte) error { return nil }, nil)
+	bye, _ := codec.EncodeRecord(&usp_record.Record{
+		Version: "1.3", FromId: agentID, ToId: controllerID,
+		RecordType: &usp_record.Record_Disconnect{Disconnect: &usp_record.DisconnectRecord{Reason: "rebooting"}},
+	})
+	link.Receive(bye)
+	select {
+	case <-link.Done():
+	case <-time.After(time.Second):
+		t.Fatal("link still open")
+	}
+	if d, ok := rec.find("muster.usp.agent.disconnected").(AgentDisconnected); !ok || d.Reason != "agent disconnected" {
+		t.Errorf("event = %+v", rec.find("muster.usp.agent.disconnected"))
+	}
 }
 
 func TestBusyTransportIsAnError(t *testing.T) {
