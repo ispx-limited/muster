@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/ispx-limited/muster/compare/v0.1.0...v0.2.0) (2026-12-20)
+
+
+### Added
+
+* **usp:** the MQTT MTP is in the library, on muster's own MQTT client ([#2](https://github.com/ispx-limited/muster/issues/2)) ([57358b0](https://github.com/ispx-limited/muster/commit/57358b05302385c51a059ae4820c7bbdf77e167d))
+
 ## 0.1.0 (2026-12-20)
 
 
