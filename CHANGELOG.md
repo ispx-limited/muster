@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/ispx-limited/muster/compare/v0.2.0...v0.2.1) (2026-12-21)
+
+
+### Fixed
+
+* **bulkdata:** reports with trailing commas, and a collection time named ReportTimestamp, are read ([#4](https://github.com/ispx-limited/muster/issues/4)) ([e5e7d5e](https://github.com/ispx-limited/muster/commit/e5e7d5ec4bb0ac377a45e4b65dd9153e2760faf2))
+
 ## [0.2.0](https://github.com/ispx-limited/muster/compare/v0.1.0...v0.2.0) (2026-12-20)
 
 
