@@ -52,14 +52,24 @@ func Decode[P any](data string, maxParams int, mk func(path, value string) P, pa
 	var report struct {
 		Report []map[string]json.RawMessage `json:"Report"`
 	}
-	if err := json.Unmarshal([]byte(trimmed), &report); err != nil || report.Report == nil {
+	if err := json.Unmarshal([]byte(trimmed), &report); err != nil {
+		// An Arcadyan VRV9517 ends every object and array with a comma,
+		// which a JSON decoder refuses. A report that is otherwise JSON is
+		// read without them.
+		if json.Unmarshal([]byte(dropTrailingCommas(trimmed)), &report) != nil {
+			return nil, false
+		}
+	}
+	if report.Report == nil {
 		return nil, false
 	}
 	entries := make([]Entry[P], 0, len(report.Report))
 	for _, raw := range report.Report {
 		entry := Entry[P]{}
 		for key, value := range raw {
-			if key == "CollectionTime" {
+			// CollectionTime is the data model's name; an Arcadyan VRV9517
+			// names it after the setting, ReportTimestamp.
+			if key == "CollectionTime" || key == "ReportTimestamp" {
 				entry.CollectedAt = ParseCollectionTime(value)
 				continue
 			}
@@ -151,4 +161,41 @@ func LooksLikeParameterPath(s string) bool {
 		return false
 	}
 	return !strings.ContainsAny(s, " \t\r\n")
+}
+
+// dropTrailingCommas removes each comma that has only whitespace between
+// it and a closing brace or bracket, outside strings.
+func dropTrailingCommas(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	inString, escaped := false, false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if inString {
+			b.WriteByte(c)
+			switch {
+			case escaped:
+				escaped = false
+			case c == '\\':
+				escaped = true
+			case c == '"':
+				inString = false
+			}
+			continue
+		}
+		if c == '"' {
+			inString = true
+		}
+		if c == ',' {
+			j := i + 1
+			for j < len(s) && strings.IndexByte(" \t\r\n", s[j]) >= 0 {
+				j++
+			}
+			if j < len(s) && (s[j] == '}' || s[j] == ']') {
+				continue
+			}
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
 }
