@@ -89,3 +89,30 @@ func TestDecodeToleratesATrailingNUL(t *testing.T) {
 		t.Fatalf("ok=%v entries=%+v", ok, entries)
 	}
 }
+
+// An Arcadyan VRV9517 ends every object and array with a comma and names
+// the collection time ReportTimestamp.
+func TestDecodeTrailingCommas(t *testing.T) {
+	report := "{\n\t\"Report\" : [\n\t\t{\n\t\t\t\"ReportTimestamp\" : 1797814006,\n" +
+		"\t\t\t\"Device.WiFi.Radio.1.Channel\" : 6,\n" +
+		"\t\t\t\"Device.WiFi.SSID.1.SSID\" : \"a, b ,}\",\n" +
+		"\t\t},\n\t],\n}\r\n"
+	entries, ok := bulkdata.Decode(report, 100, bulkdata.NewParameter, bulkdata.PathOf)
+	if !ok || len(entries) != 1 {
+		t.Fatalf("decode: %v %v", ok, entries)
+	}
+	e := entries[0]
+	if e.CollectedAt.Unix() != 1797814006 {
+		t.Errorf("collected at %v", e.CollectedAt)
+	}
+	got := map[string]string{}
+	for _, p := range e.Params {
+		got[p.Path] = p.Value
+	}
+	if len(got) != 2 || got["Device.WiFi.Radio.1.Channel"] != "6" || got["Device.WiFi.SSID.1.SSID"] != "a, b ,}" {
+		t.Errorf("params %v", got)
+	}
+	if _, ok := bulkdata.Decode("{\"Report\": [ {\"a\": 1,, } ]}", 100, bulkdata.NewParameter, bulkdata.PathOf); ok {
+		t.Error("a report broken otherwise was read")
+	}
+}
